@@ -32,6 +32,7 @@
 (defvar-local romacs-steam--error nil)
 (defvar-local romacs-steam--warnings nil)
 (defvar-local romacs-steam--game nil)
+(defvar-local romacs-steam--details nil)
 
 (defun romacs-steam--row (game)
   "Give GAME a stable list identity and a single-line title."
@@ -55,9 +56,11 @@
   "Keep the title and status visible as WIDTH shrinks."
   (let* ((played (and (>= width 54) (plist-get game :played)))
          (tail (if (>= width 54) 20 0))
+         (title-width (max 1 (- (min 92 width) tail 12)))
          (status (romacs-steam--status game)))
-    (concat " " (romacs-list-cell (plist-get game :name) (max 1 (- (min 92 width) tail 12)))
-            "  " (if played (romacs-list-cell status 9) status)
+    (concat " " (romacs-list-cell (plist-get game :name) title-width)
+            (propertize "  " 'display `(space :align-to ,(+ title-width 3)))
+            (if played (romacs-list-cell status 9) status)
             (when played (propertize (concat "   Played " played) 'face 'shadow)))))
 
 (defun romacs-steam--header ()
@@ -68,9 +71,13 @@
                  (t (format "%d/%d" romacs-steam--shown (length romacs-steam--games))))
            "   ")
    (append (when romacs-steam--warnings '((romacs-steam-warnings . "warnings")))
-           '((romacs-steam-details . "details") (romacs-steam-filter . "filter")
-             (romacs-steam-refresh . "refresh") (romacs-list-next . "next")
-             (romacs-list-previous . "previous") (quit-window . "quit")))
+           (when (and (> romacs-steam--shown 0) (not romacs-steam--request))
+             '((romacs-steam-details . "details")))
+           (when romacs-steam--games '((romacs-steam-filter . "filter")))
+           '((romacs-steam-refresh . "refresh"))
+           (when (> romacs-steam--shown 1)
+             '((romacs-list-next . "next") (romacs-list-previous . "previous")))
+           '((quit-window . "quit")))
    'shadow))
 
 (defun romacs-steam--empty ()
@@ -92,8 +99,11 @@
                          (romacs-match-rows
                           (mapcar (lambda (row) (list row (plist-get row :name) (plist-get row :id))) rows)
                           filter '(1 2)))))
-    ;; An empty message has no row to restore, even if point was on its last line.
-    (when (and rows (zerop romacs-steam--shown)) (setq romacs-list-drawn-width nil))
+    ;; Restoring a vanished row by line number can land past the final match.
+    (when rows
+      (let ((id (plist-get (romacs-list-row) :id)))
+        (unless (seq-some (lambda (row) (eql id (plist-get row :id))) rows)
+          (setq romacs-list-drawn-width nil))))
     (setq romacs-steam--shown (length rows)
           mode-line-process (romacs-list-filter-lighter filter)
           truncate-lines (and rows t))
@@ -129,6 +139,17 @@
     (setq romacs-steam--request nil)
     (when (and process (process-live-p process)) (delete-process process))))
 
+(defun romacs-steam--invalidate ()
+  "Withdraw the previous selection before a new scan or library teardown."
+  (when (buffer-live-p romacs-steam--details)
+    (with-current-buffer romacs-steam--details
+      (when (derived-mode-p 'romacs-steam-detail-mode)
+        (setq romacs-steam--game nil)
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert (romacs-key-hint " Library changed.  \\[quit-window] to select a game again."))))))
+  (setq romacs-steam--details nil))
+
 (defun romacs-steam--receive (process output)
   (setq romacs-steam--request nil)
   (condition-case err
@@ -146,7 +167,8 @@
 (defun romacs-steam-refresh ()
   "Request a fresh library.  Only the latest process may replace the rows."
   (interactive nil romacs-steam-mode)
-  (let ((owner (current-buffer)) chunks)
+  (let ((owner (current-buffer)) (default-directory (expand-file-name "~/")) chunks)
+    (romacs-steam--invalidate)
     (romacs-steam--cancel)
     (condition-case err
         (progn
@@ -180,8 +202,33 @@
               romacs-list-empty-function #'romacs-steam--empty
               revert-buffer-function (lambda (&rest _) (romacs-steam-refresh))
               header-line-format '((:eval (romacs-steam--header))))
-  (dolist (hook '(quit-window-hook kill-buffer-hook change-major-mode-hook))
-    (add-hook hook #'romacs-steam--cancel nil t)))
+  (add-hook 'quit-window-hook #'romacs-steam--quit nil t)
+  (dolist (hook '(kill-buffer-hook change-major-mode-hook))
+    (add-hook hook #'romacs-steam--cancel nil t)
+    (add-hook hook #'romacs-steam--invalidate nil t)))
+
+(defun romacs-steam--quit ()
+  (when romacs-steam--request
+    (romacs-steam--cancel)
+    (unless romacs-steam--games
+      (setq romacs-steam--error "Scan cancelled.")
+      (romacs-steam--draw))))
+
+(defun romacs-steam--launch (uri)
+  "Give Steam its own lifetime, outside the Romacs server's user unit."
+  (let* ((default-directory (expand-file-name "~/"))
+         (program (or (executable-find romacs-steam-program)
+                      (user-error "Cannot find %s" romacs-steam-program)))
+         (runtime (getenv "XDG_RUNTIME_DIR")))
+    (if (and runtime (file-exists-p (expand-file-name "systemd/private" runtime))
+             (executable-find "systemd-run"))
+        (let ((display (seq-filter #'getenv '("DISPLAY" "WAYLAND_DISPLAY" "XAUTHORITY"))))
+          (unless (eql 0 (apply #'call-process "systemd-run" nil nil nil
+                                "--user" "--quiet" "--collect" "--service-type=exec"
+                                (append (mapcar (lambda (key) (concat "--setenv=" key)) display)
+                                        (list "--" program uri))))
+            (user-error "Could not start Steam via systemd-run")))
+      (call-process program nil 0 nil uri))))
 
 (defun romacs-steam-open ()
   "Ask Steam to run the installed game or show the cached game's page."
@@ -190,8 +237,10 @@
   (let ((uri (format (if (plist-get romacs-steam--game :installed)
                          "steam://rungameid/%d" "steam://nav/games/details/%d")
                      (plist-get romacs-steam--game :id))))
-    (make-process :name "steam-open" :noquery t :connection-type 'pipe
-                  :command (list romacs-steam-program uri))))
+    (romacs-steam--launch uri)
+    (message "Asked Steam to %s %s"
+             (if (plist-get romacs-steam--game :installed) "play" "show")
+             (plist-get romacs-steam--game :name))))
 
 (defvar-keymap romacs-steam-detail-mode-map
   :parent special-mode-map
@@ -218,8 +267,12 @@
 (defun romacs-steam-details ()
   "Show the game at point without starting Steam."
   (interactive nil romacs-steam-mode)
-  (let ((game (or (romacs-list-row) (user-error "Select a game first"))))
+  (when romacs-steam--request (user-error "Library refresh in progress"))
+  (let ((game (or (romacs-list-row) (user-error "Select a game first")))
+        (library (current-buffer)))
     (romacs-steam--visit "*Steam Game*" #'romacs-steam-detail-mode)
+    (let ((details (current-buffer)))
+      (with-current-buffer library (setq romacs-steam--details details)))
     (setq romacs-steam--game game)
     (let ((inhibit-read-only t))
       (erase-buffer)
