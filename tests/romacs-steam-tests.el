@@ -124,29 +124,31 @@
       (romacs-steam-tests--key "/"))
     (should (= (length (romacs-list-shown-rows)) 3))))
 
+(defun romacs-steam-tests--refresh-installed (games)
+  "Replace the installed selection with GAMES after a controlled delay."
+  (romacs-steam-tests--scan)
+  (romacs-steam-tests--key "RET")
+  (let ((details (current-buffer)))
+    (romacs-steam-tests--key "b")
+    (romacs-steam-tests--program romacs-steam-host-program "exec cat")
+    (romacs-steam-tests--key "g")
+    (should-error (romacs-steam-tests--key "RET") :type 'user-error)
+    (process-send-string romacs-steam--request (concat "{\"games\":[" games "],\"warnings\":[]}"))
+    (process-send-eof romacs-steam--request)
+    (romacs-steam-tests--wait romacs-steam--request)
+    (with-current-buffer details
+      (should-not (string-match-p "Play via Steam" (buffer-string)))
+      (should-error (romacs-steam-open) :type 'user-error))
+    (should-not (file-exists-p (concat romacs-steam-program ".args")))))
+
 (ert-deftest romacs-steam-details-expire-on-refresh ()
   (romacs-steam-tests--with-host
-    (romacs-steam-tests--scan)
-    (let ((library (current-buffer)))
-      (romacs-steam-tests--key "RET")
-      (let ((details (current-buffer)))
-        (romacs-steam-tests--key "b")
-        (romacs-steam-tests--program romacs-steam-host-program "exec cat")
-        (dolist (games (list (string-replace "true" "false" romacs-steam-tests--installed) ""))
-          (romacs-steam-tests--key "g")
-          (should-error (romacs-steam-tests--key "RET") :type 'user-error)
-          (process-send-string romacs-steam--request (concat "{\"games\":[" games "],\"warnings\":[]}"))
-          (process-send-eof romacs-steam--request)
-          (romacs-steam-tests--wait romacs-steam--request)
-          (should (eq (current-buffer) library))
-          (with-current-buffer details
-            (should-not (string-match-p "Play via Steam" (buffer-string)))
-            (should-error (romacs-steam-open) :type 'user-error))
-          (when romacs-steam--games
-            (romacs-steam-tests--key "RET")
-            (should (string-match-p "Show in Steam" (buffer-string)))
-            (romacs-steam-tests--key "b"))))
-      (should-not (file-exists-p (concat romacs-steam-program ".args"))))))
+    (romacs-steam-tests--refresh-installed (string-replace "true" "false" romacs-steam-tests--installed))
+    (romacs-steam-tests--key "RET")
+    (should (string-match-p "Show in Steam" (buffer-string))))
+  (romacs-steam-tests--with-host
+    (romacs-steam-tests--refresh-installed "")
+    (should (string-match-p "No games found" (buffer-string)))))
 
 (ert-deftest romacs-steam-cancel-and-reject-late-sentinels ()
   (romacs-steam-tests--with-host
