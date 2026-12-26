@@ -12,8 +12,13 @@
   "Steam installation directory, or nil for automatic discovery."
   :type '(choice (const :tag "Automatic" nil) directory))
 
-(defcustom romacs-steam-host-program "romacs-game-host"
-  "Executable that reads the local Steam library."
+(defcustom romacs-steam-host-program
+  (or (when load-file-name
+        (let ((local (expand-file-name "../target/release/romacs-game-host"
+                                       (file-name-directory load-file-name))))
+          (and (file-executable-p local) local)))
+      "romacs-game-host")
+  "Host executable.  Prefer the release build beside this checkout."
   :type 'string)
 
 (defcustom romacs-steam-program "steam"
