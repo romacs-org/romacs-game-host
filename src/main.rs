@@ -48,11 +48,27 @@ fn requested_root() -> Result<PathBuf, String> {
 
 fn cover(cache: &Path, id: u32) -> Option<String> {
     let dir = cache.join(id.to_string());
-    ["library_600x900.jpg", "library_header.jpg"]
-        .map(|file| dir.join(file))
-        .into_iter()
-        .find(|file| file.is_file())
-        .and_then(|path| path.into_os_string().into_string().ok())
+    let mut folders = vec![dir.clone()];
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        if name.len() == 40
+            && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            folders.push(entry.path());
+        }
+    }
+    folders.sort();
+    [
+        "library_600x900.jpg",
+        "library_capsule.jpg",
+        "library_header.jpg",
+        "header.jpg",
+    ]
+    .into_iter()
+    .flat_map(|file| folders.iter().map(move |dir| dir.join(file)))
+    .find(|file| file.is_file())
+    .and_then(|path| path.into_os_string().into_string().ok())
 }
 
 fn library(root: &Path) -> Value {

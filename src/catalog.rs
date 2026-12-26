@@ -16,7 +16,7 @@ pub struct Catalog {
 enum App<'a> {
     Game(&'a str),
     NonGame,
-    Unknown,
+    ManifestOnly,
 }
 
 enum Value<'a> {
@@ -137,11 +137,11 @@ fn app<'a>(mut data: &'a [u8], keys: &[&'a [u8]], id: u32) -> io::Result<App<'a>
     let kind = std::str::from_utf8(kind.unwrap_or_default())
         .map_err(|_| invalid("invalid app type"))?
         .trim();
-    if kind.is_empty()
-        || kind.eq_ignore_ascii_case("unknown")
-        || kind.eq_ignore_ascii_case("invalid")
+    if ["", "unknown", "invalid", "demo", "beta"]
+        .iter()
+        .any(|value| kind.eq_ignore_ascii_case(value))
     {
-        return Ok(App::Unknown);
+        return Ok(App::ManifestOnly);
     }
     if !kind.eq_ignore_ascii_case("game") {
         return Ok(App::NonGame);
@@ -347,6 +347,8 @@ mod tests {
                 (44, "Game"),
                 (45, "Tool"),
                 (46, ""),
+                (47, "Demo"),
+                (48, "beta"),
             ]);
             let catalog = parse_shard(&bytes, &ids).unwrap();
             assert_eq!(catalog.games, BTreeMap::from([(42, "Title".into())]));

@@ -10,7 +10,9 @@ fn host(home: &Path) -> Command {
 
 #[test]
 fn finds_secondary_games_and_covers_without_the_binary_cache() {
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home with spaces");
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("home with spaces {}", std::process::id()));
+    fs::create_dir(&home).unwrap();
     let root = home.join(".local/share/Steam");
     let extra = home.join("Games");
     let images = root.join("appcache/librarycache/123");
@@ -29,13 +31,16 @@ fn finds_secondary_games_and_covers_without_the_binary_cache() {
         ),
     )
     .unwrap();
-    let cover = images.join("library_600x900.jpg");
+    let folder = images.join("ab".repeat(20));
+    fs::create_dir_all(&folder).unwrap();
+    let cover = folder.join("library_capsule.jpg");
     fs::write(&cover, []).unwrap();
     fs::write(
         extra.join("steamapps/appmanifest_123.acf"),
         r#""AppState" { "appid" "123" "name" "Αθήνα" "StateFlags" "4" "installdir" "Athens" "LastPlayed" "12345" }"#,
     ).unwrap();
     let result = host(&home).output().unwrap();
+    fs::remove_dir_all(&home).unwrap();
     assert!(result.status.success(), "{:?}", result.stderr);
     let response: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
