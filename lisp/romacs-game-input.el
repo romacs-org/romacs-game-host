@@ -14,6 +14,8 @@
 (defvar romacs--surface-capture-owner)
 (defvar-local romacs-game-input--capture nil
   "Acknowledged capture until the display delivers its release event.")
+(defvar-local romacs-game-input--host-cursor nil
+  "Whether the current host can draw the game's cursor during capture.")
 (defcustom romacs-game-mouse-look-profiles '(sekiro)
   "Profiles where the first left click captures the mouse for camera control.
 Free pointer motion stays inside Romacs.  Use C-g to release capture."
@@ -280,9 +282,13 @@ Release only needs SOURCE.  Ignore late releases after a session ends."
     (setq romacs-game-input--capture romacs--surface-capture-owner)
     (when (romacs-game-input--capturing-p)
       (romacs-game-input--leave)
+      (when romacs-game-input--host-cursor
+        (romacs-game--send '((type . "cursor") (visible . t))))
       (message "Mouse captured.  C-g releases it")))
    ((eq state 'released)
     (when (eq romacs--surface-capture-owner romacs-game-input--capture)
+      (when (and romacs-game-input--capture romacs-game-input--host-cursor)
+        (romacs-game--send '((type . "cursor") (visible . :false))))
       (setq romacs-game-input--capture nil)))
    ((eq (car-safe state) 'failed)
     (message "Could not capture mouse: %s" (cadr state)))))

@@ -20,7 +20,7 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-pub(super) use capture::capture;
+pub(super) use capture::{capture, cursor_available, paint_cursor};
 use desktop::Desktop;
 use input::{Held, Step, Switch};
 

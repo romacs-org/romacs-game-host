@@ -338,7 +338,8 @@ The host may outlive the buffer to clean up; it no longer reports here."
                  (concat "cannot show the picture: " (error-message-string err)))))))
     ("playing"
      (when (and romacs-game--surface (eq romacs-game-session--status 'starting))
-       (setq romacs-game-session--status 'running)
+       (setq romacs-game-input--host-cursor (eq t (alist-get 'cursor message))
+             romacs-game-session--status 'running)
        (romacs-game-session--draw)))
     ("error"
      (setq romacs-game-session--failure

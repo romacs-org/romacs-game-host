@@ -86,7 +86,7 @@ same buffer. First launch can take several minutes.
 | --- | --- |
 | `C-f`, `C-b`, `C-n`, `C-p` | Pan in HOI4 or turn the Sekiro camera right, left, down, up |
 | `C-c C-k` | Edit a key for this buffer, or choose `unbind` |
-| `C-c C-m` | Toggle relative mouse capture. `C-g` releases it |
+| `C-c C-m` (shown as `C-c RET`) | Toggle relative mouse capture. `C-g` releases it |
 | `M-x romacs-game-input-apply-profile` | Reapply a named profile, or clear remaps |
 | `C-c C-f` | Toggle fullscreen |
 | `C-c C-q` | Stop the game and close the buffer immediately |
@@ -100,7 +100,8 @@ standard error stream when available.
 Move with WASD. Tap a camera chord to nudge the view or hold it to turn.
 You can keep moving while turning. The visible pointer stays in Romacs.
 Click once inside the game or press `C-c C-m` to capture it. The first
-click only grabs the mouse. Press `C-g` to release it.
+click only grabs the mouse. While captured, move the mouse in a menu to
+see the game's own cursor. Press `C-g` to release it.
 
 | Action | Key | With Control held |
 | --- | --- | --- |

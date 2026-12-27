@@ -53,17 +53,22 @@ fn frames(
     width: u16,
     height: u16,
     stop: Arc<AtomicBool>,
+    cursor: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut starting = true;
+    let supports_cursor = x11::cursor_available(&conn);
     let interval = Duration::from_secs_f64(1.0 / 60.0);
     while !stop.load(Ordering::Relaxed) {
         let start = Instant::now();
-        let pixels = x11::capture(&conn, width, height)?;
+        let mut pixels = x11::capture(&conn, width, height)?;
         // The root stays black while Proton prepares its prefix. Keep the
         // buffer's starting notice visible until there is something to show.
         if starting && pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]) {
             starting = false;
-            announce(json!({"type":"playing"}))?;
+            announce(json!({"type":"playing","cursor":supports_cursor}))?;
+        }
+        if supports_cursor && cursor.load(Ordering::Relaxed) {
+            x11::paint_cursor(&conn, &mut pixels, width)?;
         }
         surface.paint(&pixels)?;
         thread::sleep(interval.saturating_sub(start.elapsed()));
@@ -99,6 +104,7 @@ fn supervise(
     events: mpsc::Receiver<Result<Value>>,
     painter: thread::JoinHandle<Result<()>>,
     stop: &AtomicBool,
+    cursor: &AtomicBool,
 ) -> Result<()> {
     let stderr = game
         .stderr
@@ -132,6 +138,12 @@ fn supervise(
         }
         screen.tick()?;
         match events.recv_timeout(Duration::from_millis(4)) {
+            Ok(Ok(event)) if event["type"] == "cursor" => {
+                let visible = event["visible"]
+                    .as_bool()
+                    .context("missing cursor visibility")?;
+                cursor.store(visible, Ordering::Relaxed);
+            }
             Ok(event) => screen.input(&event?)?,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => (),
@@ -215,8 +227,10 @@ fn session(
         .spawn()
         .context("Starting game")?;
     let shutdown = stop.clone();
-    let painter = thread::spawn(move || frames(surface, capture, width, height, shutdown));
-    supervise(game, &mut display, screen, rx, painter, &stop)
+    let cursor = Arc::new(AtomicBool::new(false));
+    let visible = cursor.clone();
+    let painter = thread::spawn(move || frames(surface, capture, width, height, shutdown, visible));
+    supervise(game, &mut display, screen, rx, painter, &stop, &cursor)
 }
 
 #[test]

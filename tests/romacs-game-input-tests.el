@@ -209,6 +209,20 @@
           (should (equal (car romacs-game-input-tests--sent) '((type . "reset"))))
           (should (= (length romacs-game-input-tests--sent) 5)))))))
 
+(ert-deftest romacs-game-input-cursor-follows-acknowledged-capture ()
+  (romacs-game-input-tests--with-game 'sekiro
+    (let* ((romacs-game-input--host-cursor t)
+           (romacs--surface-capture (cons 42 (current-buffer)))
+           (romacs--surface-capture-owner romacs--surface-capture))
+      (romacs-game-input--captured 'active)
+      (let ((romacs--surface-capture-owner (cons 42 (current-buffer))))
+        (romacs-game-input--captured 'released))
+      (should (equal romacs-game-input-tests--sent '(((type . "cursor") (visible . t)))))
+      (setq romacs--surface-capture nil)
+      (romacs-game-input--captured 'released)
+      (should (equal (car romacs-game-input-tests--sent)
+                     '((type . "cursor") (visible . :false)))))))
+
 (ert-deftest romacs-game-input-capture-lifetime ()
   (romacs-game-input-tests--with-game nil
     (let ((romacs-game-session--status 'starting)
