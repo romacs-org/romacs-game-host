@@ -85,6 +85,8 @@ and loading can take several minutes. No camera mod is needed.
 | `C-c C-f` | Toggle fullscreen |
 | `C-c C-q` | Stop the game and close the buffer immediately |
 
+After a game ends or fails, press `q` to close its status card.
+
 **Save in the game before quitting.** Killing the buffer or changing its
 major mode also stops the game without prompting. The Proton prefix,
 including its Documents folder, lives under

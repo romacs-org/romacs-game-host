@@ -82,7 +82,10 @@ fn supervise(
     while !stop.load(Ordering::Relaxed) {
         if let Some(status) = game.try_wait()? {
             if !status.success() {
-                bail!("Game exited with {status}");
+                match status.code() {
+                    Some(code) => bail!("Exited with status {code}"),
+                    None => bail!("Game stopped by {status}"),
+                }
             }
             break;
         }

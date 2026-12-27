@@ -13,6 +13,7 @@
 (require 'seq)
 (require 'romacs-surface)
 (require 'romacs-key-hint)
+(require 'romacs-ui-card)
 
 (defconst romacs-game-session--directory
   (file-name-directory (or load-file-name buffer-file-name
@@ -81,10 +82,20 @@ The size comes first: what follows -- belongs to the game."
 (defun romacs-game-session--notice (name status failure log)
   "The buffer text for game NAME while it has no picture.
 STATUS, FAILURE and LOG, the host's latest stderr, say why."
-  (cond (failure (concat name " failed: " failure
-                         (unless (string-blank-p log) (concat "\n\n" log))))
-        ((eq status 'ended) (concat name " ended."))
-        (t (concat "Starting " name "…"))))
+  (let* ((ended (eq status 'ended))
+         (look (if failure 'error 'accent))
+         (state (cond (failure "Failed") (ended "Ended") (t "Starting…")))
+         (head (romacs-ui-card-head name :look look :state state
+                                    :state-tone (if failure 'error 'muted)))
+         (trace (and failure (not (string-blank-p log))
+                     (propertize (string-trim-right log) 'face 'romacs-ui-card-note)))
+         (footer (and ended (romacs-key-hints '((romacs-game-quit . "Close"))))))
+    (concat "\n"
+            (romacs-ui-card
+             (string-join (delq nil (list failure trace
+                                          (and footer (romacs-ui-rule :align-to '(- right 4)))
+                                          footer)) "\n")
+             :head head :look look :quiet t :inset 2))))
 
 (defun romacs-game-session--exit-failure (process)
   "What the exit of PROCESS says went wrong, or nil."
@@ -243,10 +254,20 @@ They share one surface, which must fit each."
     (setq romacs-game-session--status 'ended)
     (romacs-game-session--disconnect)))
 
+(defvar romacs-game-session-ended-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "q") #'romacs-game-quit)
+    (define-key map (kbd "C-c C-q") #'romacs-game-quit)
+    (set-keymap-parent map special-mode-map)
+    map)
+  "Keymap for reading the result after game input stops.")
+
 (defun romacs-game-session--finish (failure)
   "End the current buffer's game and say so.
 FAILURE is nil or what went wrong; the first one reported stays."
   (romacs-game-session--shutdown)
+  (use-local-map romacs-game-session-ended-map)
+  (setq header-line-format nil)
   (setq romacs-game-session--failure (or romacs-game-session--failure failure))
   (romacs-game-session--draw))
 
