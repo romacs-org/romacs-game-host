@@ -378,21 +378,31 @@ mod tests {
     }
 
     #[test]
-    fn redirected_library_evidence_cannot_select_an_installation() -> Result<()> {
-        for component in ["games $drive/steamapps", "steamapps/libraryfolders.vdf"] {
+    fn resolve_library_aliases_before_validating_manifest_paths() -> Result<()> {
+        for component in ["games $drive", "games $drive/steamapps", "steamapps"] {
             let dir = fixture()?;
             let root = dir.path();
-            third_title(root)?;
-            let data = root.join("data");
             let path = root.join(component);
-            fs::rename(&path, root.join("redirect"))?;
-            symlink(root.join("redirect"), &path)?;
-            assert!(
-                arguments(root, &data, &["--appid", "42", "--exe", "bin/play me.exe"]).is_err(),
-                "{component}"
-            );
-            assert!(!data.exists());
+            fs::rename(&path, root.join("real"))?;
+            symlink(root.join("real"), &path)?;
+            assert!(manifests::read(root, &mut Vec::new()).contains_key(&HOI4));
+            let (cmd, _lock) = prepare(root, &root.join("data"))?;
+            assert!(Path::new(cmd.get_program()).is_file());
+            assert!(Path::new(cmd.get_args().nth(1).unwrap()).is_file());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn redirected_library_index_cannot_select_an_installation() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let data = root.join("data");
+        let path = root.join("steamapps/libraryfolders.vdf");
+        fs::rename(&path, root.join("redirect"))?;
+        symlink(root.join("redirect"), &path)?;
+        assert!(prepare(root, &data).is_err());
+        assert!(!data.exists());
         Ok(())
     }
 

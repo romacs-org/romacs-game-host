@@ -13,11 +13,7 @@ pub struct Installed {
 /// An inaccessible library or malformed file does not prevent other results.
 pub fn read(root: &Path, warnings: &mut Vec<String>) -> BTreeMap<u32, Installed> {
     let mut games = BTreeMap::<u32, Installed>::new();
-    let dirs: BTreeSet<_> = library_dirs(root, warnings)
-        .into_iter()
-        .map(|path| path.canonicalize().unwrap_or(path))
-        .collect();
-    for dir in dirs {
+    for dir in library_dirs(root, warnings) {
         let Some(entries) = checked(fs::read_dir(&dir), &dir, warnings) else {
             continue;
         };
@@ -48,10 +44,10 @@ fn checked<T>(result: io::Result<T>, path: &Path, warnings: &mut Vec<String>) ->
         .ok()
 }
 
-fn library_dirs(root: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
+fn library_dirs(root: &Path, warnings: &mut Vec<String>) -> BTreeSet<PathBuf> {
     let primary = root.join("steamapps");
     let folders = primary.join("libraryfolders.vdf");
-    let mut dirs = vec![primary];
+    let mut dirs = BTreeSet::from([primary.canonicalize().unwrap_or(primary)]);
     let entries = match load(&folders, "libraryfolders") {
         Ok(entries) => entries,
         Err(e) => {
@@ -70,7 +66,8 @@ fn library_dirs(root: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
             Value::Object(fields) => Path::new(text(fields, "path").unwrap_or_default()),
         };
         if path.is_absolute() {
-            dirs.push(path.join("steamapps"));
+            let apps = path.join("steamapps");
+            dirs.insert(apps.canonicalize().unwrap_or(apps));
         } else {
             warnings.push(format!(
                 "{}: invalid library path at {key}",
@@ -142,27 +139,29 @@ pub fn installed_dir(
     }
     let root = root.canonicalize().ok()?;
     let primary = root.join("steamapps");
-    if primary.is_symlink() || primary.join("libraryfolders.vdf").is_symlink() {
+    if primary.join("libraryfolders.vdf").is_symlink() {
         return None;
     }
-    let dirs: BTreeSet<_> = library_dirs(&root, &mut Vec::new()).into_iter().collect();
-    dirs.into_iter().find_map(|apps| {
-        let manifest = apps.join(format!("appmanifest_{id}.acf"));
-        if manifest.canonicalize().ok()? != manifest {
-            return None;
-        }
-        let fields = load(&manifest, "appstate").ok()?;
-        let dir = text(&fields, "installdir")?;
-        if !fully_installed(id, &fields).ok()?
-            || !valid_component(dir.as_bytes())
-            || expected.is_some_and(|name| name != dir)
-        {
-            return None;
-        }
-        let install = apps.join("common").join(dir);
-        let path = install.join(file);
-        (path.canonicalize().ok()? == path && path.is_file() && usable(&path)).then_some(install)
-    })
+    library_dirs(&root, &mut Vec::new())
+        .into_iter()
+        .find_map(|apps| {
+            let manifest = apps.join(format!("appmanifest_{id}.acf"));
+            if manifest.canonicalize().ok()? != manifest {
+                return None;
+            }
+            let fields = load(&manifest, "appstate").ok()?;
+            let dir = text(&fields, "installdir")?;
+            if !fully_installed(id, &fields).ok()?
+                || !valid_component(dir.as_bytes())
+                || expected.is_some_and(|name| name != dir)
+            {
+                return None;
+            }
+            let install = apps.join("common").join(dir);
+            let path = install.join(file);
+            (path.canonicalize().ok()? == path && path.is_file() && usable(&path))
+                .then_some(install)
+        })
 }
 
 fn installed(id: u32, fields: &Fields) -> io::Result<Option<Installed>> {
