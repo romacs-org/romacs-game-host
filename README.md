@@ -2,7 +2,8 @@
 
 Browse and launch Steam games from the Romacs Library. Configure
 per-game controls in Lisp for Hearts of Iron IV and Doom. The standalone
-Rust program reads local metadata. Library owns search, previews, tags,
+Rust reader uses local metadata. An optional Linux host runs HOI4 in a
+Romacs buffer. Library owns search, previews, tags,
 history and links. Opening a game card never starts Steam.
 
 ## Run from this checkout
@@ -39,16 +40,76 @@ and the game bookmark handler available when you reopen Library.
 
 | On a game card | Action |
 | --- | --- |
+| `i` | Play installed Hearts of Iron IV in Romacs on Linux |
 | `p` | Recheck installation and ask Steam to play the game |
 | `o` | Show a cached title in Steam, or play an installed game |
 | `g` | Read current game details again |
 | `?` | Show available actions |
 | `b`, `q` | Return to Library |
 
-Games run in external Steam windows. The extension leaves Steam settings
+The `p` and `o` actions use external Steam windows. The extension leaves Steam settings
 alone. A launch message confirms only that a request was sent.
 On systems with a user systemd manager, Steam starts in a separate user
 unit. Otherwise the command runs detached.
+
+## Play in Romacs
+
+Build both binaries in this checkout. Only the optional `play` feature
+pulls in the display and input dependencies. Romacs itself needs no rebuild.
+
+```sh
+cargo build --release --locked --features play
+```
+
+Use graphical Romacs with external surfaces, Linux with pidfds, Weston
+with its headless GL backend and kiosk shell, and rootful Xwayland with
+XTEST. The tested combination was Weston 16, Xwayland 24.1.14 and Mesa
+26.3.3. On this machine Xwayland 26.1.0 dropped synthetic Shift and
+Control state. Set `ROMACS_GAME_WESTON` and `ROMACS_GAME_XWAYLAND` to
+executable paths if they are outside PATH. Set `ROMACS_GAME_MESA` to a
+matching Mesa prefix if needed. These variables can be supplied at build
+time and overridden at runtime.
+
+Install the Windows build of HOI4 and Proton Experimental through Steam.
+Run `M-x romacs-steam`, select Hearts of Iron IV, press `RET`, then `i`.
+The card rechecks the installation. The host starts the installed
+`hoi4.exe` directly under Proton, skips the Paradox launcher and shows the
+game on a private display in `*Game: Hearts of Iron IV*`. Initial setup
+and loading can take several minutes. No camera mod is needed.
+
+| In the game buffer | Action |
+| --- | --- |
+| `C-f`, `C-b`, `C-n`, `C-p` | Hold to pan right, left, down or up |
+| `C-c k` | Type a chord such as `C-f`, then choose an arrow or `nil` for this buffer |
+| `M-x romacs-game-input-apply-profile` | Reapply a named profile, or clear remaps |
+| `C-c C-f` | Toggle fullscreen |
+| `C-c C-q` | Stop the game and close the buffer immediately |
+
+**Save in the game before quitting.** Killing the buffer or changing its
+major mode also stops the game without prompting. The Proton prefix,
+including its Documents folder, lives under
+`$XDG_DATA_HOME/romacs-game/394360` (normally
+`~/.local/share/romacs-game/394360`). It is separate from Steam's saves
+and settings. Programs still have your user permissions. Only run trusted
+programs. Steam Cloud, DLC, overlay, multiplayer and audio are unverified.
+
+The picture scales to fit the window. Set `romacs-game-resolution` before
+launch to change the default 1280×720. Use the normal pointer, clicks
+and wheel. Romacs keeps Control, Alt and Meta for commands and remapping,
+so game shortcuts such as Ctrl-click are unavailable. `C-c`, `C-x` and
+`C-g` stay reserved. Numeric keypad keys and relative mouse capture are
+unsupported.
+
+With the checkout's Lisp directory on `load-path`, agents and Lisp callers
+can also start a local X11 program with explicit arguments, then edit its
+buffer's controls. The host reads input events as JSON lines and sends
+frames separately through Romacs surface-frames v1.
+
+```elisp
+(require 'romacs-game-session)
+(with-current-buffer (romacs-game-start "Vulkan" nil '("--" "vkcube" "--wsi" "xcb"))
+  (romacs-game-input-set-key "C-f" 'right))
+```
 
 ## Personal controls
 
@@ -63,11 +124,11 @@ with one Control-letter chord per direction.
   '(("C-h" . left) ("C-j" . down) ("C-k" . up) ("C-l" . right)))
 ```
 
-Editing a profile takes effect the next time you export or apply it.
-Launching from Library never changes bindings. Each game needs an adapter.
+Editing a profile takes effect the next time you start a buffer, export or
+apply it. Held keys keep their original targets until release.
 The extension does not intercept desktop input.
 
-### Native Hearts of Iron IV controls
+### Optional native Hearts of Iron IV controls for external play
 
 For HOI4 1.20, `M-x romacs-game-export-hoi4` reads the game installation
 and writes a private mod to a new directory. It keeps the original arrows
@@ -133,7 +194,8 @@ and `cover` (path or null). A missing Steam root is an error.
 ```sh
 cargo fmt --all -- --check
 cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --features play
+cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
 Run the extension tests in a fresh Romacs process. They use temporary
@@ -142,6 +204,7 @@ fixtures and a fake Steam command.
 ```sh
 romacs -Q --batch -L lisp -l tests/romacs-steam-tests.el \
   -l tests/romacs-game-tests.el -l tests/romacs-game-hoi4-tests.el \
+  -l tests/romacs-game-input-tests.el -l tests/romacs-game-session-tests.el \
   -f ert-run-tests-batch-and-exit
 ```
 
