@@ -149,6 +149,46 @@
         (should-error (romacs-steam-play-in-buffer) :type 'user-error)
         (should-not (file-exists-p (concat romacs-steam-program ".args")))))))
 
+(ert-deftest romacs-steam-profile-launch ()
+  (skip-unless (eq system-type 'gnu/linux))
+  (require 'romacs-game-session)
+  (romacs-steam-tests--with-host
+    (let ((romacs-steam-game-profiles
+           '((123 example "bin/Test game.exe" "--window" "$literal ; &")))
+          (root romacs-steam-root) launches)
+      (romacs-steam-tests--reply
+       (concat "{\"games\":["
+               (string-replace "394360" "123" romacs-steam-tests--installed)
+               "],\"warnings\":[]}"))
+      (romacs-steam)
+      (romacs-steam-tests--settle)
+      (romacs-steam-tests--key "RET")
+      (romacs-steam-tests--settle)
+      (should (string-match-p "Play in Romacs" (buffer-string)))
+      (cl-letf (((symbol-function 'romacs-game-start)
+                 (lambda (&rest args) (push args launches))))
+        (romacs-steam-tests--key "i")
+        (setq romacs-steam-root "/changed-while-checking")
+        (romacs-steam-tests--settle)
+        (should (equal launches
+                       `(("Hearts of Iron IV" example
+                          ("--root" ,root "--appid" "123" "--exe" "bin/Test game.exe"
+                           "--" "--window" "$literal ; &")))))
+        (setq romacs-steam-game-profiles nil)
+        (should-error (romacs-steam-play-in-buffer) :type 'user-error)
+        (should-not (file-exists-p (concat romacs-steam-program ".args")))))))
+
+(ert-deftest romacs-steam-built-in-launches ()
+  (skip-unless (eq system-type 'gnu/linux))
+  (require 'romacs-game-session)
+  (cl-letf (((symbol-function 'romacs-game-start) #'list))
+    (should (equal (romacs-steam--start-buffer '(:id 814380 :name "Wolf" :installed t) nil)
+                   '("Wolf" sekiro ("--appid" "814380" "--exe" "sekiro.exe"))))
+    (should (equal (romacs-steam--start-buffer '(:id 394360 :name "Map" :installed t) nil)
+                   '("Map" hoi4 ("--appid" "394360" "--exe" "hoi4.exe" "--" "-gdpr-compliant"))))
+    (should-error (romacs-steam--start-buffer '(:id 814380 :installed nil) nil)
+                  :type 'user-error)))
+
 (ert-deftest romacs-steam-link-identity ()
   (romacs-steam-tests--with-host
     (romacs-steam)

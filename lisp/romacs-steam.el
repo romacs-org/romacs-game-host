@@ -29,6 +29,19 @@
   "Steam executable for explicit game actions."
   :type 'string)
 
+(defcustom romacs-steam-game-profiles
+  '((394360 hoi4 "hoi4.exe" "-gdpr-compliant")
+    (814380 sekiro "sekiro.exe"))
+  "Installed Windows games offered for play in a Romacs buffer.
+Entries are (APPID KEY-PROFILE EXECUTABLE ARG...).  KEY-PROFILE is
+a symbol from `romacs-game-key-profiles' or nil for ordinary input.
+EXECUTABLE is relative to the Steam installation of that game.
+Arguments are literal strings.  Only register games you trust."
+  :type '(repeat (list (integer :tag "Steam App ID")
+                       (symbol :tag "Key profile")
+                       (string :tag "Executable")
+                       (repeat :inline t :tag "Arguments" string))))
+
 ;; A Library worker may have started before this extension was loaded.
 (defconst romacs-steam--reader
   '(lambda (source &optional id)
@@ -106,19 +119,22 @@
 
 (declare-function romacs-game-start "romacs-game-session" (name profile args))
 
-(defun romacs-steam--buffer-playable-p (game)
+(defun romacs-steam--profile (game)
+  "Return the launch profile of the installed GAME, if supported."
   (and (eq system-type 'gnu/linux) (plist-get game :installed)
-       (eql (plist-get game :id) 394360)))
+       (assq (plist-get game :id) romacs-steam-game-profiles)))
 
 (defun romacs-steam--start-buffer (game root)
-  (unless (romacs-steam--buffer-playable-p game)
-    (user-error "No game buffer profile for this installation"))
-  (let ((load-path (cons romacs-steam--directory load-path)))
-    (require 'romacs-game-session))
-  (romacs-game-start
-   (plist-get game :name) 'hoi4
-   (append (when root (list "--root" root))
-           (list "--appid" (number-to-string (plist-get game :id))))))
+  (pcase-let ((`(,id ,keys ,exe . ,args)
+               (or (romacs-steam--profile game)
+                   (user-error "No game buffer profile for this installation"))))
+    (let ((load-path (cons romacs-steam--directory load-path)))
+      (require 'romacs-game-session))
+    (romacs-game-start
+     (plist-get game :name) keys
+     (append (when root (list "--root" root))
+             (list "--appid" (number-to-string id) "--exe" exe)
+             (when args (cons "--" (copy-sequence args)))))))
 
 (defun romacs-steam--card (game)
   "Present GAME using the same card and key faces as Library."
@@ -129,7 +145,7 @@
                                     :state-tone (and installed 'success)))
          (meta (format "Steam  ·  App ID %d%s" (plist-get game :id)
                        (if played (concat "  ·  Last played " played) "")))
-         (keys (append (when (romacs-steam--buffer-playable-p game)
+         (keys (append (when (romacs-steam--profile game)
                          '((romacs-steam-play-in-buffer . "Play in Romacs")))
                        (if installed '((romacs-steam-play . "Play via Steam"))
                          '((romacs-steam-open . "Show in Steam"))))))
@@ -203,8 +219,8 @@
   "Recheck the selected game and start it in a Romacs buffer."
   (interactive nil romacs-steam-game-mode)
   (when romacs-steam--request (user-error "Checking Steam"))
-  (unless (romacs-steam--buffer-playable-p romacs-steam--game)
-    (user-error "Play in Romacs requires an installed Hearts of Iron IV on Linux"))
+  (unless (romacs-steam--profile romacs-steam--game)
+    (user-error "Play in Romacs requires an installed game with a Linux launch profile"))
   (message "Checking installation of %s…" (plist-get romacs-steam--game :name))
   (romacs-steam--check 'buffer))
 
@@ -236,7 +252,7 @@
   :description "Steam"
   :exit-key "C-g"
   :group "Game"
-  romacs-steam-play-in-buffer ("Play in Romacs" :if (lambda () (romacs-steam--buffer-playable-p romacs-steam--game)))
+  romacs-steam-play-in-buffer ("Play in Romacs" :if (lambda () (romacs-steam--profile romacs-steam--game)))
   romacs-steam-play ("Play via Steam" :if (lambda () (plist-get romacs-steam--game :installed)))
   romacs-steam-open ("Show in Steam" :if (lambda () (and romacs-steam--game (not (plist-get romacs-steam--game :installed)))))
   romacs-steam-refresh "Refresh"
