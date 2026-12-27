@@ -54,10 +54,17 @@ fn frames(
     height: u16,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
+    let mut starting = true;
     let interval = Duration::from_secs_f64(1.0 / 60.0);
     while !stop.load(Ordering::Relaxed) {
         let start = Instant::now();
         let pixels = x11::capture(&conn, width, height)?;
+        // The root stays black while Proton prepares its prefix. Keep the
+        // buffer's starting notice visible until there is something to show.
+        if starting && pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]) {
+            starting = false;
+            announce(json!({"type":"playing"}))?;
+        }
         surface.paint(&pixels)?;
         thread::sleep(interval.saturating_sub(start.elapsed()));
     }
@@ -122,7 +129,16 @@ fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
     let Some(stream) = connect(listener, &stop)? else {
         return Ok(());
     };
-    let surface = Surface::new(stream, width, height)?;
+    let hello = thread::spawn(move || Surface::new(stream, width, height));
+    while !hello.is_finished() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let surface = hello
+        .join()
+        .map_err(|_| anyhow::anyhow!("Surface handshake failed"))??;
     let mut display = Display::start(dir.path(), width, height)?;
     let screen = X11::new(display.connect()?, width, height)?;
     let capture = display.connect()?;

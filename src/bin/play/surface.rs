@@ -408,9 +408,21 @@ mod tests {
     #[test]
     fn stalled_fragment_expires_on_the_original_deadline() -> Result<()> {
         let (host, mut peer) = UnixStream::pair()?;
-        peer.write_all(&ack(1, 1)[..31])?;
-        let deadline = Instant::now() + Duration::from_millis(10);
-        let err = wait_for_ack(&host, 1, deadline).unwrap_err();
+        // Each byte by itself is on time. Resetting the timeout after
+        // every byte would let the whole valid ACK through.
+        let writer = thread::spawn(move || {
+            for byte in ack(1, 1) {
+                if peer.write_all(&[byte]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let deadline = Instant::now() + Duration::from_millis(150);
+        let mut header = [0; 16];
+        let err = read_until(&host, &mut header, deadline).unwrap_err();
+        drop(host);
+        writer.join().unwrap();
         assert!(err.to_string().contains("timed out"));
         Ok(())
     }

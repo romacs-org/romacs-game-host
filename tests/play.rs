@@ -59,6 +59,18 @@ fn parent_eof_before_connect_cancels_launch() {
 }
 
 #[test]
+fn parent_eof_during_silent_handshake_cancels_launch() {
+    let (mut child, path) = launch(&["/nonexistent"]);
+    let mut socket = UnixStream::connect(&path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket.read_exact(&mut [0; 70]).unwrap();
+    drop(child.stdin.take());
+    stopped(child, &path);
+}
+
+#[test]
 #[ignore = "requires Weston, Xwayland and setsid"]
 fn quit_during_pending_ack_reaps_detached_children() {
     let dir = tempfile::tempdir().unwrap();

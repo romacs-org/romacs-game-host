@@ -152,20 +152,27 @@ fn write_authority(dir: &Path, number: u16, cookie: &[u8; 16]) -> Result<NamedTe
     Ok(file)
 }
 
+fn mesa_env(command: &mut Command) {
+    if let Some(mesa) = env::var_os("ROMACS_GAME_MESA")
+        .or_else(|| option_env!("ROMACS_GAME_MESA").map(Into::into))
+        .map(PathBuf::from)
+    {
+        command
+            .env("GBM_BACKENDS_PATH", mesa.join("lib/gbm"))
+            .env("LIBGL_DRIVERS_PATH", mesa.join("lib/dri"))
+            .env(
+                "__EGL_VENDOR_LIBRARY_FILENAMES",
+                mesa.join("share/glvnd/egl_vendor.d/50_mesa.json"),
+            );
+    }
+}
+
 fn start_weston(dir: &Path, width: u16, height: u16) -> Result<Server> {
     let weston = env::var_os("ROMACS_GAME_WESTON")
         .unwrap_or_else(|| option_env!("ROMACS_GAME_WESTON").unwrap_or("weston").into());
     let mut command = Command::new(weston);
     server_env(&mut command, dir, "weston.log")?;
-    if let Some(mesa) = env::var_os("ROMACS_GAME_MESA")
-        .or_else(|| option_env!("ROMACS_GAME_MESA").map(Into::into))
-        .map(PathBuf::from)
-    {
-        command.env("GBM_BACKENDS_PATH", mesa.join("lib/gbm")).env(
-            "__EGL_VENDOR_LIBRARY_FILENAMES",
-            mesa.join("share/glvnd/egl_vendor.d/50_mesa.json"),
-        );
-    }
+    mesa_env(&mut command);
     command
         .args([
             "--no-config",
@@ -195,8 +202,14 @@ fn start_xwayland(
     height: u16,
 ) -> Result<Server> {
     let ready = tempfile::tempfile_in(dir)?;
-    let mut command = Command::new("Xwayland");
+    let binary = env::var_os("ROMACS_GAME_XWAYLAND").unwrap_or_else(|| {
+        option_env!("ROMACS_GAME_XWAYLAND")
+            .unwrap_or("Xwayland")
+            .into()
+    });
+    let mut command = Command::new(binary);
     server_env(&mut command, dir, "xwayland.log")?;
+    mesa_env(&mut command);
     // Pass only our abstract listener. Xwayland must not allocate a shared filesystem socket.
     command
         .stdin(OwnedFd::from(listener))
