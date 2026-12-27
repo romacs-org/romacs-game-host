@@ -191,6 +191,22 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
    ((eq (car-safe state) 'failed)
     (message "Could not capture mouse: %s" (cadr state)))))
 
+(defun romacs-game-input--capturing-p ()
+  (and romacs-game-input--capture
+       (eq romacs-game-input--capture (romacs-game-input--mouse-owner))))
+
+(defun romacs-game-input--pointer-reset (reason)
+  (cond
+   ;; A new grab ends absolute button presses, including shared targets.
+   ((and (null romacs--surface-capture-owner) (eq reason 'released))
+    (dolist (entry romacs-game-input--held)
+      (when (integerp (car entry))
+        (romacs-game-input--switch (car entry) nil nil))))
+   ((null romacs--surface-capture-owner) (romacs-game-input--reset-held))
+   ;; Ignore late resets from a grab we already released.
+   ((eq romacs--surface-capture-owner (romacs-game-input--mouse-owner))
+    (romacs-game-input--release))))
+
 (defun romacs-game-input--pointer (surface kind u v data _modifiers)
   (when (and romacs-game--surface (eql surface romacs-game--surface))
     (when (and u v (not (romacs-game-input--mouse-owner)) (memq kind '(move down up wheel)))
@@ -203,19 +219,15 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
     (pcase kind
       ('capture (romacs-game-input--captured data))
       ('relative
-       (when (and romacs-game-input--capture
-                  (eq romacs-game-input--capture (romacs-game-input--mouse-owner)))
+       (when (romacs-game-input--capturing-p)
          (romacs-game--send `((type . "relative") (dx . ,(car data)) (dy . ,(cdr data))))))
       ('leave (romacs-game-input--leave))
-      ((or 'down 'up)
-       (romacs-game-input--switch data (eq kind 'down) data))
+      ('down
+       (when (or (and u v) (romacs-game-input--capturing-p))
+         (romacs-game-input--switch data t data)))
+      ('up (romacs-game-input--switch data nil nil))
       ('wheel (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data)))))
-      ('reset
-       ;; Existing absolute presses end before a pending grab is decided.
-       ;; An old grab's reset must not clear input pressed since its release.
-       (cond ((null romacs--surface-capture-owner) (romacs-game-input--reset-held))
-             ((eq romacs--surface-capture-owner (romacs-game-input--mouse-owner))
-              (romacs-game-input--release)))))))
+      ('reset (romacs-game-input--pointer-reset data)))))
 
 (defun romacs-game-input-map ()
   "Return a parent keymap consuming ordinary events sent as game input."
