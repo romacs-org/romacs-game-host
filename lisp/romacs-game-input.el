@@ -7,6 +7,12 @@
 
 (defvar romacs-game--surface)
 (declare-function romacs-game--send "romacs-game-session" (object))
+(declare-function romacs-surface-capture-pointer "crates/romacs-vm/src/prims/surface.rs" (id))
+(declare-function romacs-surface-release-pointer "crates/romacs-vm/src/prims/surface.rs" ())
+(defvar romacs--surface-capture)
+(defvar romacs--surface-capture-owner)
+(defvar-local romacs-game-input--capture nil
+  "Capture request record acknowledged by the display, or nil.")
 
 (defvar-local romacs-game-input--remaps nil
   "Physical rules from `romacs-game-key-remaps' for this buffer.")
@@ -105,7 +111,16 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
     (romacs-game--send romacs-game-input--edge)
     (setq romacs-game-input--edge nil)))
 
+(defun romacs-game-input--mouse-owner ()
+  "Return this buffer's pending or active request for the current surface."
+  (and (eq (cdr romacs--surface-capture) (current-buffer))
+       (eql (car romacs--surface-capture) romacs-game--surface)
+       romacs--surface-capture))
+
 (defun romacs-game-input--release ()
+  (when (romacs-game-input--mouse-owner)
+    (romacs-surface-release-pointer))
+  (setq romacs-game-input--capture nil)
   (when romacs-game-input--watch
     (remove-hook 'window-state-change-functions romacs-game-input--watch)
     (setq romacs-game-input--watch nil))
@@ -136,9 +151,36 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
         (romacs-game--send `((type . "key") (code . ,(cdr step))
                              (pressed . ,(if pressed t :false)))))))))
 
+(defun romacs-game-input-toggle-mouse ()
+  "Toggle relative mouse input for this game.  C-g also releases the mouse."
+  (interactive nil romacs-game-mode)
+  (romacs-game-input--check-buffer)
+  (unless (and romacs-game--surface (eq (window-buffer) (current-buffer)))
+    (user-error "Select a game with a live picture"))
+  (if (romacs-game-input--mouse-owner)
+      (romacs-game-input--release)
+    (romacs-game-input--leave)
+    (unless (romacs-surface-capture-pointer romacs-game--surface)
+      (user-error "Mouse capture needs a display"))
+    (romacs-game-input--watch-selection)))
+
+(defun romacs-game-input--captured (state)
+  ;; Each request has its own cons, even when recapturing the same surface.
+  (cond
+   ((eq state 'active)
+    (when (and romacs--surface-capture-owner
+               (eq romacs--surface-capture-owner (romacs-game-input--mouse-owner)))
+      (setq romacs-game-input--capture romacs--surface-capture-owner)
+      (message "Mouse captured.  C-g releases it")))
+   ((eq state 'released)
+    (when (eq romacs--surface-capture-owner romacs-game-input--capture)
+      (setq romacs-game-input--capture nil)))
+   ((eq (car-safe state) 'failed)
+    (message "Could not capture mouse: %s" (cadr state)))))
+
 (defun romacs-game-input--pointer (surface kind u v data _modifiers)
   (when (and romacs-game--surface (eql surface romacs-game--surface))
-    (when (and u v (memq kind '(move down up wheel)))
+    (when (and u v (not (romacs-game-input--mouse-owner)) (memq kind '(move down up wheel)))
       (setq romacs-game-input--edge
             (when (or (< u 0.05) (> u 0.95) (< v 0.05) (> v 0.95))
               (romacs-game-input--watch-selection)
@@ -146,13 +188,21 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
                 (v . ,(max 0.05 (min 0.95 v))))))
       (romacs-game--send `((type . "motion") (u . ,u) (v . ,v))))
     (pcase kind
+      ('capture (romacs-game-input--captured data))
+      ('relative
+       (when (and romacs-game-input--capture
+                  (eq romacs-game-input--capture (romacs-game-input--mouse-owner)))
+         (romacs-game--send `((type . "relative") (dx . ,(car data)) (dy . ,(cdr data))))))
       ('leave (romacs-game-input--leave))
       ((or 'down 'up)
        (when (eq kind 'down) (romacs-game-input--watch-selection))
        (romacs-game--send `((type . "button") (button . ,data)
                             (pressed . ,(if (eq kind 'down) t :false)))))
       ('wheel (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data)))))
-      ('reset (romacs-game-input--release)))))
+      ('reset
+       (unless (and (romacs-game-input--mouse-owner)
+                    (not (eq romacs--surface-capture-owner romacs--surface-capture)))
+         (romacs-game-input--release))))))
 
 (defun romacs-game-input-map ()
   "Return a parent keymap consuming ordinary events sent as game input."
