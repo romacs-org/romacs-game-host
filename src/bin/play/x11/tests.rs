@@ -14,7 +14,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::{X11, capture};
+use super::input::Step;
+use super::{X11, capture, request};
 
 const SIZE: (u16, u16) = (1280, 720);
 
@@ -229,6 +230,52 @@ fn a_window_shown_before_the_manager_is_placed_focused_and_played() {
             ("key up", 38, 0, 0),
             ("up", 9, 320, 360),
         ]
+    );
+}
+
+#[test]
+fn only_relative_motion_leaves_out_the_root() {
+    use x11rb::protocol::xproto::MOTION_NOTIFY_EVENT;
+    assert_eq!(
+        request(Step::Move(320, 360), 77),
+        (MOTION_NOTIFY_EVENT, 0, 77, 320, 360)
+    );
+    assert_eq!(
+        request(Step::MoveBy(-3, 2), 77),
+        (MOTION_NOTIFY_EVENT, 1, 0, -3, 2)
+    );
+}
+
+#[test]
+#[ignore = "needs a private display"]
+fn relative_motion_starts_at_the_pointer_and_stops_at_the_edge() {
+    let (game, mut x11) = (Game(connect()), manager());
+    let id = game.window(SIZE, CreateWindowAux::new());
+    game.show(id);
+    game.until_focused(&mut x11, id);
+    send(&mut x11, &[json!({"type":"motion","u":0.1,"v":0.1})]);
+    game.heard(id);
+
+    let by = |dx: f64, dy: f64| json!({"type":"relative","dx":dx,"dy":dy});
+    let mut moved = |event: Value| {
+        send(&mut x11, &[event]);
+        game.heard(id)
+    };
+    let at = |x, y| [("move", 0, x, y)];
+    assert_eq!(
+        moved(json!({"type":"motion","u":0.25,"v":0.5})),
+        at(320, 360)
+    );
+    assert_eq!(moved(by(-3.5, 2.25)), at(317, 362));
+    assert_eq!(moved(by(-3.5, 2.25)), at(313, 364));
+    assert_eq!(moved(by(0.0, 0.25)), []);
+    assert_eq!(moved(json!({"type":"reset"})), []);
+    assert_eq!(moved(by(0.0, 0.25)), []);
+    assert_eq!(moved(by(100.0, -50.25)), at(413, 314));
+    assert_eq!(moved(by(1e300, -1e300)), at(1279, 0));
+    assert_eq!(
+        moved(json!({"type":"motion","u":0.25,"v":0.5})),
+        at(320, 360)
     );
 }
 

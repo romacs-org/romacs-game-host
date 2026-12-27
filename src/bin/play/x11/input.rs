@@ -8,7 +8,10 @@ use serde_json::Value;
 use super::keys::keycode;
 
 /// The most clicks one wheel event may turn on an axis.
-const MAX_WHEEL_CLICKS: f64 = 20.0;
+const MAX_WHEEL_CLICKS: i16 = 20;
+
+/// The most pixels one relative event may move on an axis: all XTEST carries.
+const MAX_RELATIVE_PIXELS: i16 = i16::MAX;
 
 /// A key or button, by its X code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,14 +25,19 @@ pub(super) enum Switch {
 pub(super) enum Step {
     Press(Switch),
     Release(Switch),
+    /// To a pixel of the picture.
     Move(i16, i16),
+    /// By pixels, from wherever the pointer is.
+    MoveBy(i16, i16),
 }
 
-/// What the game holds: switches down, and wheel turns short of a click.
+/// What the game holds: switches down, and wheel turns and relative moves
+/// short of a click or pixel.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Held {
     switches: BTreeSet<Switch>,
     wheel: [f64; 2],
+    relative: [f64; 2],
 }
 
 impl Held {
@@ -57,6 +65,7 @@ impl Held {
                 let y = pixel(number(event, "v")?, size.1);
                 Ok((self, vec![Step::Move(x, y)]))
             }
+            "relative" => Ok(self.shift([number(event, "dx")?, number(event, "dy")?])),
             "wheel" => Ok(self.turn([number(event, "dx")?, number(event, "dy")?])),
             "reset" => Ok(self.reset()),
             other => bail!("unknown input event {other:?}"),
@@ -72,9 +81,27 @@ impl Held {
         (self, if changed { vec![step] } else { Vec::new() })
     }
 
+    /// Pixels moved, positive right and down, as whole ones; the rest waits.
+    fn shift(self, pixels: [f64; 2]) -> (Self, Vec<Step>) {
+        let [(dx, across), (dy, along)] =
+            [0, 1].map(|axis| whole(self.relative[axis] + pixels[axis], MAX_RELATIVE_PIXELS));
+        let moved = (across, along) != (0, 0);
+        (
+            Self {
+                relative: [dx, dy],
+                ..self
+            },
+            moved
+                .then_some(Step::MoveBy(across, along))
+                .into_iter()
+                .collect(),
+        )
+    }
+
     /// Lines turned, positive left and up, as whole clicks; the rest waits.
     fn turn(self, lines: [f64; 2]) -> (Self, Vec<Step>) {
-        let [(dx, across), (dy, along)] = [0, 1].map(|axis| clicks(self.wheel[axis] + lines[axis]));
+        let [(dx, across), (dy, along)] =
+            [0, 1].map(|axis| whole(self.wheel[axis] + lines[axis], MAX_WHEEL_CLICKS));
         let steps = [(across, 6, 7), (along, 4, 5)]
             .into_iter()
             .flat_map(|(count, positive, negative)| {
@@ -99,10 +126,11 @@ impl Held {
     }
 }
 
-/// TURNED as whole clicks, and the fraction left.
-fn clicks(turned: f64) -> (f64, i8) {
-    let whole = turned.trunc().clamp(-MAX_WHEEL_CLICKS, MAX_WHEEL_CLICKS);
-    (turned.fract(), whole as i8)
+/// The fraction of AMOUNT left, and its whole part within LIMIT either way.
+/// What is over the limit is dropped.
+fn whole(amount: f64, limit: i16) -> (f64, i16) {
+    let limit = f64::from(limit);
+    (amount.fract(), amount.trunc().clamp(-limit, limit) as i16)
 }
 
 /// The pixel at FRACTION of LENGTH, inside the picture.
@@ -194,6 +222,39 @@ mod tests {
     }
 
     #[test]
+    fn relative_moves_keep_signed_fractions_until_a_reset() {
+        let by = |dx: f64, dy: f64| json!({"type":"relative","dx":dx,"dy":dy});
+        let reset = json!({"type":"reset"});
+        assert_eq!(
+            run(&[by(-3.5, 2.25), by(-3.5, 2.25)]).1,
+            [Step::MoveBy(-3, 2), Step::MoveBy(-4, 2)]
+        );
+        assert_eq!(run(&[by(0.75, -0.5)]).1, []);
+        assert_eq!(
+            run(&[by(0.75, -0.5), by(0.25, -0.5)]),
+            (Held::default(), vec![Step::MoveBy(1, -1)])
+        );
+        assert_eq!(run(&[by(0.75, 0.0), by(-0.75, 0.0)]).0, Held::default());
+        assert_eq!(run(&[by(0.75, -0.75), reset, by(0.5, -0.5)]).1, []);
+    }
+
+    #[test]
+    fn extreme_relative_moves_are_capped_and_leave_nothing_behind() {
+        let by = |dx: f64, dy: f64| json!({"type":"relative","dx":dx,"dy":dy});
+        assert_eq!(
+            run(&[by(1e300, -1e300), by(f64::MIN, f64::MAX), by(1.0, -1.0)]),
+            (
+                Held::default(),
+                vec![
+                    Step::MoveBy(32767, -32767),
+                    Step::MoveBy(-32767, 32767),
+                    Step::MoveBy(1, -1)
+                ]
+            )
+        );
+    }
+
+    #[test]
     fn wheel_fractions_add_up_to_clicks_and_huge_turns_are_capped() {
         let wheel = |dx: f64, dy: f64| json!({"type":"wheel","dx":dx,"dy":dy});
         let click = |button| {
@@ -219,6 +280,11 @@ mod tests {
             json!({"type":"key","code":"KeyA"}),
             json!({"type":"button","button":6,"pressed":true}),
             json!({"type":"motion","u":0.5}),
+            json!({"type":"relative","dx":1.0}),
+            json!({"type":"relative","dy":1.0}),
+            json!({"type":"relative","dx":"1","dy":1.0}),
+            json!({"type":"relative","dx":1.0,"dy":null}),
+            json!({"type":"relative","dx":f64::NAN,"dy":1.0}),
             json!({"type":"quit"}),
         ] {
             assert!(

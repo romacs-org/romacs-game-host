@@ -59,8 +59,8 @@ impl X11 {
         Ok(self.conn.flush()?)
     }
 
-    /// Send the game a key, motion, button, wheel or reset EVENT. One it
-    /// cannot read is an error and changes nothing.
+    /// Send the game a key, motion, relative, button, wheel or reset EVENT.
+    /// One it cannot read is an error and changes nothing.
     pub(super) fn input(&mut self, event: &Value) -> Result<()> {
         let (held, steps) = self.held.clone().step(event, self.size)?;
         self.held = held;
@@ -72,13 +72,20 @@ impl X11 {
 }
 
 fn fake(conn: &RustConnection, root: u32, step: Step) -> Result<()> {
-    let (kind, detail, x, y) = match step {
-        Step::Press(Switch::Key(key)) => (KEY_PRESS_EVENT, key, 0, 0),
-        Step::Release(Switch::Key(key)) => (KEY_RELEASE_EVENT, key, 0, 0),
-        Step::Press(Switch::Button(button)) => (BUTTON_PRESS_EVENT, button, 0, 0),
-        Step::Release(Switch::Button(button)) => (BUTTON_RELEASE_EVENT, button, 0, 0),
-        Step::Move(x, y) => (MOTION_NOTIFY_EVENT, 0, x, y),
-    };
+    let (kind, detail, root, x, y) = request(step, root);
     conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, x, y, 0)?;
     Ok(())
+}
+
+/// STEP as the kind, detail, root and place of an XTEST request on ROOT.
+fn request(step: Step, root: u32) -> (u8, u8, u32, i16, i16) {
+    match step {
+        Step::Press(Switch::Key(key)) => (KEY_PRESS_EVENT, key, root, 0, 0),
+        Step::Release(Switch::Key(key)) => (KEY_RELEASE_EVENT, key, root, 0, 0),
+        Step::Press(Switch::Button(button)) => (BUTTON_PRESS_EVENT, button, root, 0, 0),
+        Step::Release(Switch::Button(button)) => (BUTTON_RELEASE_EVENT, button, root, 0, 0),
+        Step::Move(x, y) => (MOTION_NOTIFY_EVENT, 0, root, x, y),
+        // Detail 1 is relative.
+        Step::MoveBy(dx, dy) => (MOTION_NOTIFY_EVENT, 1, x11rb::NONE, dx, dy),
+    }
 }
