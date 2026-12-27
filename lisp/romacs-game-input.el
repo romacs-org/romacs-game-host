@@ -14,6 +14,17 @@
 (defvar romacs--surface-capture-owner)
 (defvar-local romacs-game-input--capture nil
   "Acknowledged capture until the display delivers its release event.")
+(defcustom romacs-game-mouse-look-profiles '(sekiro)
+  "Profiles where the first left click captures the mouse for camera control.
+Free pointer motion stays inside Romacs.  Use C-g to release capture."
+  :type '(repeat symbol) :group 'romacs-game)
+
+(defcustom romacs-game-camera-speed 720
+  "Relative mouse units per second of keyboard camera movement."
+  :type 'natnum :group 'romacs-game)
+
+(defvar-local romacs-game-input--camera-timer nil
+  "Timer while a camera direction is held in this buffer.")
 
 (defvar-local romacs-game-input--profile nil
   "Current (NAME REGISTRY . RULES) or nil when remaps are cleared.")
@@ -91,7 +102,7 @@ Reapply after directly editing `romacs-game-key-profiles'."
 (defun romacs-game-input-set-key (key target)
   "Bind KEY to TARGET in this game buffer for new presses only.
 Use a plain key or Control chord and a keyboard key, mouse-1 through
-mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
+mouse-5, a look direction or nil to unbind.  Reapply to undo edits."
   (interactive (romacs-game-input--read-binding))
   (romacs-game-input--check-buffer)
   (let ((source (romacs-game--source key))
@@ -103,8 +114,13 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
 
 (defun romacs-game-input--target (code modifiers edits rules)
   (unless (member code romacs-game--command-modifiers)
-    (let ((source (cond ((equal modifiers '(control)) (list 'control code))
-                        ((or (null modifiers) (equal modifiers '(shift))) code))))
+    ;; In camera profiles Shift is also a held game action (sprint).
+    (let* ((sprint (and (equal modifiers '(shift control))
+                        (seq-some (lambda (entry) (and (cdr entry) (symbolp (cdr entry))))
+                                  (append edits rules))))
+           (source (cond ((and sprint (member code '("ShiftLeft" "ShiftRight"))) code)
+                         ((or sprint (equal modifiers '(control))) (list 'control code))
+                         ((or (null modifiers) (equal modifiers '(shift))) code))))
       (when source
         (or (cdr (or (assoc source edits) (assoc source rules)))
             (and (stringp source) source))))))
@@ -132,6 +148,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
        romacs--surface-capture))
 
 (defun romacs-game-input--reset-held ()
+  (romacs-game-input--stop-camera)
   (setq romacs-game-input--held nil romacs-game-input--prefix nil)
   (romacs-game--send '((type . "reset")))
   (romacs-game-input--leave))
@@ -154,21 +171,65 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
                 (with-current-buffer game (romacs-game-input--release)))))
       (add-hook 'window-state-change-functions romacs-game-input--watch))))
 
+(defun romacs-game-input--stop-camera ()
+  (when romacs-game-input--camera-timer
+    (cancel-timer romacs-game-input--camera-timer)
+    (setq romacs-game-input--camera-timer nil)))
+
+(defun romacs-game-input--camera-motion (held speed)
+  "Compute one 60 Hz delta for HELD, counting each direction once."
+  (let* ((x (- (if (rassq 'look-right held) 1 0) (if (rassq 'look-left held) 1 0)))
+         (y (- (if (rassq 'look-down held) 1 0) (if (rassq 'look-up held) 1 0)))
+         (step (/ speed (if (= 0 (* x y)) 60.0 (* 60 (sqrt 2.0))))))
+    (unless (and (zerop x) (zerop y))
+      (cons (* x step) (* y step)))))
+
+(defun romacs-game-input--pan ()
+  (when-let* ((delta (romacs-game-input--camera-motion
+                      romacs-game-input--held romacs-game-camera-speed)))
+    (romacs-game-input-relative (car delta) (cdr delta))))
+
+(defun romacs-game-input--camera (pressed)
+  "Start on the first press, stop when the last direction is released."
+  (cond
+   ((not (seq-some (lambda (entry) (symbolp (cdr entry))) romacs-game-input--held))
+    (romacs-game-input--stop-camera))
+   ((and pressed (not romacs-game-input--camera-timer))
+    (let ((game (current-buffer)) timer)
+      (romacs-game-input--pan)
+      (setq timer
+            (run-at-time
+             (/ 1.0 60) (/ 1.0 60)
+             (lambda ()
+               (when (buffer-live-p game)
+                 (with-current-buffer game
+                   (when (eq timer romacs-game-input--camera-timer)
+                     (if (eq game (window-buffer (selected-window)))
+                         (romacs-game-input--pan)
+                       (romacs-game-input--release)))))))
+            romacs-game-input--camera-timer timer)))))
+
 (defun romacs-game-input--switch (source pressed target)
   (let* ((step (romacs-game-input--step romacs-game-input--held source pressed target))
          (edge (cdr step)))
     (setq romacs-game-input--held (car step))
     (when edge
       (when pressed (romacs-game-input--watch-selection))
-      (romacs-game--send
-       (append (if (integerp edge)
-                   `((type . "button") (button . ,edge))
-                 `((type . "key") (code . ,edge)))
-               `((pressed . ,(if pressed t :false))))))))
+      (if (symbolp edge)
+          (romacs-game-input--camera pressed)
+        (romacs-game--send
+         (append (if (integerp edge)
+                     `((type . "button") (button . ,edge))
+                   `((type . "key") (code . ,edge)))
+                 `((pressed . ,(if pressed t :false)))))))))
 
 (defun romacs-game-input-profile ()
   "Return the name of the current game's key profile, or nil."
   (car romacs-game-input--profile))
+
+(defun romacs-game-input-mouse-look-p ()
+  "Whether the current profile uses click-to-capture mouse look."
+  (memq (romacs-game-input-profile) romacs-game-mouse-look-profiles))
 
 (defun romacs-game-input-target (target)
   "Validate TARGET for an external switch and return its host code."
@@ -244,7 +305,8 @@ Release only needs SOURCE.  Ignore late releases after a session ends."
 
 (defun romacs-game-input--pointer (surface kind u v data _modifiers)
   (when (and romacs-game--surface (eql surface romacs-game--surface))
-    (when (and u v (not romacs-game-input--capture) (memq kind '(move down up wheel)))
+    (when (and u v (not romacs-game-input--capture) (not (romacs-game-input-mouse-look-p))
+               (memq kind '(move down up wheel)))
       (setq romacs-game-input--edge
             (when (or (< u 0.05) (> u 0.95) (< v 0.05) (> v 0.95))
               (romacs-game-input--watch-selection)
@@ -258,11 +320,17 @@ Release only needs SOURCE.  Ignore late releases after a session ends."
          (romacs-game-input-relative (car data) (cdr data))))
       ('leave (romacs-game-input--leave))
       ('down
-       (when (or (and u v) (romacs-game-input--capturing-p))
-         (romacs-game-input--switch data t data)))
+       (cond
+        ((romacs-game-input--capturing-p) (romacs-game-input--switch data t data))
+        ((and u v (not (romacs-game-input-mouse-look-p)))
+         (romacs-game-input--switch data t data))
+        ((and u v (eql data 1) (not (romacs-game-input--mouse-owner))
+              (eq romacs-game-session--status 'running) (eq (window-buffer) (current-buffer)))
+         (romacs-game-input-toggle-mouse))))
       ('up (romacs-game-input--switch data nil nil))
       ('wheel
-       (when (or (not romacs-game-input--capture) (romacs-game-input--capturing-p))
+       (when (or (romacs-game-input--capturing-p)
+                 (not (or romacs-game-input--capture (romacs-game-input-mouse-look-p))))
          (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data))))))
       ('reset (romacs-game-input--pointer-reset data)))))
 

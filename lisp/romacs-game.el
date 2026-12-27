@@ -10,12 +10,18 @@
 (defcustom romacs-game-key-profiles
   '((hoi4 ("C-f" . right) ("C-b" . left) ("C-n" . down) ("C-p" . up))
     (doom ("C-f" . right) ("C-b" . left) ("C-n" . down) ("C-p" . up))
-    (sekiro ("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
-            ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3)))
+    (sekiro ("C-f" . look-right) ("C-b" . look-left)
+            ("C-n" . look-down) ("C-p" . look-up)
+            ("h" . "ControlLeft") ("j" . mouse-1) ("k" . mouse-3)
+            ("l" . mouse-2) (";" . "ShiftLeft")
+            ("C-j" . mouse-1) ("C-k" . mouse-3) ("C-l" . mouse-2) ("C-o" . "ShiftLeft")
+            ("C-w" . "w") ("C-a" . "a") ("C-s" . "s") ("C-d" . "d"))
+    (sekiro-menu ("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
+                 ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3)))
   "Alist of game names and their bindings.
 Each source is a plain key or a C-letter string except C-c, C-g and C-x.
 Targets are keyboard strings (letters, digits, SPC, RET, ESC, named
-keys or physical codes), arrow symbols or mouse-1 through mouse-5.
+keys or physical codes), arrows, mouse-1 through mouse-5 or look directions.
 Use `romacs-game-set-keys' to update running game buffers as well."
   :type '(alist :key-type symbol
                 :value-type (alist :key-type string :value-type (choice string symbol))))
@@ -30,7 +36,9 @@ Use `romacs-game-set-keys' to update running game buffers as well."
    '(("up" . "ArrowUp") ("down" . "ArrowDown") ("left" . "ArrowLeft")
      ("right" . "ArrowRight") ("SPC" . "Space") ("RET" . "Enter")
      ("ESC" . "Escape") ("TAB" . "Tab") ("DEL" . "Backspace")
-     ("mouse-1" . 1) ("mouse-2" . 2) ("mouse-3" . 3) ("mouse-4" . 4) ("mouse-5" . 5))
+     ("mouse-1" . 1) ("mouse-2" . 2) ("mouse-3" . 3) ("mouse-4" . 4) ("mouse-5" . 5)
+     ("look-left" . look-left) ("look-right" . look-right)
+     ("look-up" . look-up) ("look-down" . look-down))
    (mapcar (lambda (c) (cons (char-to-string c) (format "Key%c" (upcase c))))
            (number-sequence ?a ?z))
    (mapcar (lambda (n) (cons (number-to-string n) (format "Digit%d" n)))
@@ -43,12 +51,13 @@ Use `romacs-game-set-keys' to update running game buffers as well."
    '(("-" . "Minus") ("=" . "Equal") ("[" . "BracketLeft") ("]" . "BracketRight")
      (";" . "Semicolon") ("'" . "Quote") ("`" . "Backquote") ("\\" . "Backslash")
      ("," . "Comma") ("." . "Period") ("/" . "Slash")))
-  "Picker labels and host targets, physical codes or button numbers.")
+  "Picker labels and targets, physical codes, button numbers or camera directions.")
 
 (defun romacs-game--key (name)
   "Resolve a picker label, physical code or legacy symbol to a host target."
   (let ((label (cond ((stringp name) name)
-                     ((memq name '(left right up down mouse-1 mouse-2 mouse-3 mouse-4 mouse-5))
+                     ((memq name '(left right up down mouse-1 mouse-2 mouse-3 mouse-4 mouse-5
+                                   look-left look-right look-up look-down))
                       (symbol-name name))
                      (t (user-error "Invalid game key %S" name)))))
     (or (cdr (assoc-string label romacs-game--keys t))
@@ -67,7 +76,7 @@ Use `romacs-game-set-keys' to update running game buffers as well."
             (user-error "Romacs reserves C-c, C-g and C-x"))
           (list 'control code))
       (let ((code (romacs-game--key key)))
-        (when (or (integerp code) (member code romacs-game--command-modifiers))
+        (when (or (not (stringp code)) (member code romacs-game--command-modifiers))
           (user-error "Expected a plain key or C-letter, got %s" key))
         code))))
 
@@ -112,7 +121,7 @@ put this call in your init or customize `romacs-game-key-profiles'."
 (defun romacs-game-key-remaps (game)
   "Translate GAME to physical remaps for Romacs surface clients.
 Reserve both Control keys for chords.  Targets are physical code
-strings or button numbers.  Clients own held inputs and reset."
+strings, button numbers or camera symbols.  Clients own held inputs and reset."
   (romacs-game--compile (romacs-game--bindings game)))
 
 (defvar romacs-doom-key-remaps)

@@ -261,7 +261,7 @@
         (should (eql (car romacs--surface-capture) 99))))))
 
 (ert-deftest romacs-game-input-reset-during-grab ()
-  (romacs-game-input-tests--with-game 'sekiro
+  (romacs-game-input-tests--with-game 'sekiro-menu
     (let ((romacs-game-session--status 'running)
           romacs--surface-capture romacs--surface-capture-owner)
       (cl-letf (((symbol-function 'romacs-surface-capture-pointer)
@@ -279,14 +279,14 @@
         (funcall romacs-surface-pointer-function 42 'capture nil nil '(failed "busy") nil)
         (should-not romacs-game-input--capture)))))
 
-(ert-deftest romacs-game-input-sekiro-defaults ()
-  (romacs-game-input-tests--with-game 'sekiro
+(ert-deftest romacs-game-input-sekiro-menu-defaults ()
+  (romacs-game-input-tests--with-game 'sekiro-menu
     (let ((defaults '(("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
                       ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3))))
-      (should (equal (romacs-game-bindings 'sekiro) defaults))
+      (should (equal (romacs-game-bindings 'sekiro-menu) defaults))
       (with-temp-buffer
-        (romacs-game-set-keys 'sekiro '(("C-f" . down)))
-        (romacs-game-set-keys 'sekiro defaults)))
+        (romacs-game-set-keys 'sekiro-menu '(("C-f" . down)))
+        (romacs-game-set-keys 'sekiro-menu defaults)))
     (dolist (code '("KeyF" "KeyB" "KeyN" "KeyP" "KeyJ" "KeyA" "KeyD"))
       (funcall romacs-key-edge-function code t nil '(control))
       (funcall romacs-key-edge-function code nil nil nil))
@@ -297,7 +297,7 @@
                      "Space" "Space" 1 1 3 3)))))
 
 (ert-deftest romacs-game-input-picker-shows-effective-targets ()
-  (romacs-game-input-tests--with-game 'sekiro
+  (romacs-game-input-tests--with-game 'sekiro-menu
     (romacs-game-input-set-key "KeyZ" "SPC")
     (romacs-game-input-set-key "C-a" nil)
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "z"))
@@ -392,7 +392,7 @@
                      ((type . "button") (button . 4) (pressed . :false)))))))
 
 (ert-deftest romacs-game-input-shared-key-and-button-lifetimes ()
-  (romacs-game-input-tests--with-game 'sekiro
+  (romacs-game-input-tests--with-game 'sekiro-menu
     (romacs-game-input-set-key "z" "Space")
     (romacs-game-input-tests--keys
      '("KeyZ" t nil nil) '("KeyJ" t nil (control)) '("Space" t nil nil)
@@ -437,6 +437,101 @@
     (romacs-game-input-reset)
     (should-error (romacs-game-input-switch '(pad a) t "SPC"))
     (romacs-game-input-switch '(pad a) nil)))
+
+(ert-deftest romacs-game-input-camera-tap-hold-and-edit ()
+  (romacs-game-input-tests--with-game 'sekiro
+    (let ((romacs-game-camera-speed 600))
+      (romacs-game-input-tests--keys '("KeyF" t nil (control)) '("KeyF" t t (control)))
+      (should (equal romacs-game-input-tests--sent
+                     '(((type . "relative") (dx . 10.0) (dy . 0.0)))))
+      (let ((timer romacs-game-input--camera-timer))
+        (should (timerp timer))
+        (romacs-game-input-set-key "z" "look-right")
+        (romacs-game-input-set-key "C-f" 'look-left)
+        (romacs-game-input-tests--keys '("KeyZ" t nil nil) '("KeyF" nil nil nil))
+        (should (eq timer romacs-game-input--camera-timer))
+        (romacs-game-input--pan)
+        (should (= (alist-get 'dx (car romacs-game-input-tests--sent)) 10))
+        (romacs-game-input-tests--keys '("KeyZ" nil nil nil))
+        (should-not romacs-game-input--camera-timer))
+      (romacs-game-input-tests--keys '("KeyF" t nil (shift control)))
+      (should (= (alist-get 'dx (car romacs-game-input-tests--sent)) -10))
+      (romacs-game-input-tests--keys '(reset nil nil nil))
+      (should-not romacs-game-input--camera-timer)
+      (should-not romacs-game-input--held))))
+
+(ert-deftest romacs-game-input-camera-vectors ()
+  (should-not (romacs-game-input--camera-motion '((a . look-up) (b . look-down)) 600))
+  (let ((step (romacs-game-input--camera-motion
+               '((a . look-left) (b . look-left) (c . look-up)) 600)))
+    (should (< (car step) 0))
+    (should (= (car step) (cdr step)))
+    (should (< (abs (- 100 (* 2 (car step) (cdr step)))) 0.001))))
+
+(ert-deftest romacs-game-input-sekiro-combinations ()
+  (romacs-game-input-tests--with-game 'sekiro
+    (should-error (romacs-game-input-set-key "look-up" "a") :type 'user-error)
+    (romacs-game-input-tests--keys
+     '("KeyF" t nil nil) '("KeyF" nil nil nil)
+     '("KeyW" t nil nil) '("KeyN" t nil (control)) '("KeyA" t nil (control))
+     '("KeyD" t nil (control)) '("KeyK" t nil (control)) '("KeyK" nil nil nil)
+     '("KeyK" t nil nil) '("KeyN" nil nil nil) '("KeyK" nil nil nil)
+     '("Semicolon" t nil nil) '("KeyO" t nil (control))
+     '("KeyO" nil nil nil) '("Semicolon" nil nil nil))
+    (should-not romacs-game-input--camera-timer)
+    (should (equal (mapcar (lambda (ev) (or (alist-get 'code ev) (alist-get 'button ev)
+                                            (alist-get 'type ev)))
+                           (reverse romacs-game-input-tests--sent))
+                   '("KeyF" "KeyF" "KeyW" "relative" "KeyA" "KeyD" 3 3 3 3
+                     "ShiftLeft" "ShiftLeft")))
+    (should (equal (mapcar #'cdr romacs-game-input--held) '("KeyD" "KeyA" "KeyW")))))
+
+(ert-deftest romacs-game-input-click-captures-without-attacking ()
+  (romacs-game-input-tests--with-game 'sekiro
+    (let ((romacs-game-session--status 'running)
+          romacs--surface-capture romacs--surface-capture-owner)
+      (cl-letf (((symbol-function 'romacs-surface-capture-pointer)
+                 (lambda (id) (setq romacs--surface-capture (cons id (current-buffer)))))
+                ((symbol-function 'romacs-surface-release-pointer)
+                 (lambda () (setq romacs--surface-capture nil))))
+        (funcall romacs-surface-pointer-function 42 'move 0.99 0.7 nil nil)
+        (funcall romacs-surface-pointer-function 42 'wheel 0.5 0.5 '(0 . -1) nil)
+        (funcall romacs-surface-pointer-function 42 'down 0.99 0.7 1 nil)
+        (should (romacs-game-input--mouse-owner))
+        (funcall romacs-surface-pointer-function 42 'down 0.99 0.7 1 nil)
+        (should (romacs-game-input--mouse-owner))
+        (funcall romacs-surface-pointer-function 42 'wheel 0.5 0.5 '(0 . -1) nil)
+        (setq romacs--surface-capture-owner romacs--surface-capture)
+        (funcall romacs-surface-pointer-function 42 'capture nil nil 'active nil)
+        (funcall romacs-surface-pointer-function 42 'up nil nil 1 nil)
+        (should-not romacs-game-input-tests--sent)
+        (funcall romacs-surface-pointer-function 42 'relative nil nil '(3 . -2) nil)
+        (funcall romacs-surface-pointer-function 42 'wheel 0.5 0.5 '(0 . -1) nil)
+        (funcall romacs-surface-pointer-function 42 'down nil nil 1 nil)
+        (funcall romacs-surface-pointer-function 42 'up nil nil 1 nil)
+        (should (equal (reverse romacs-game-input-tests--sent)
+                       '(((type . "relative") (dx . 3) (dy . -2))
+                         ((type . "wheel") (dx . 0) (dy . -1))
+                         ((type . "button") (button . 1) (pressed . t))
+                         ((type . "button") (button . 1) (pressed . :false)))))
+        (romacs-game-input-toggle-mouse)
+        (funcall romacs-surface-pointer-function 42 'capture nil nil 'released nil)
+        (funcall romacs-surface-pointer-function 42 'wheel 0.5 0.5 '(0 . -1) nil)
+        (should (equal (car romacs-game-input-tests--sent) '((type . "reset"))))))))
+
+(ert-deftest romacs-game-input-sprint-while-turning ()
+  (romacs-game-input-tests--with-game 'sekiro
+    (dolist (order '((("ShiftLeft" t nil (shift)) ("KeyF" t nil (shift control)))
+                     (("KeyF" t nil (control)) ("ShiftLeft" t nil (shift control)))))
+      (apply #'romacs-game-input-tests--keys order)
+      (romacs-game-input-tests--keys '("KeyD" t nil (shift control))
+                                     '("KeyK" t nil (shift control)))
+      (should (equal (sort (mapcar #'car romacs-game-input--held) #'string<)
+                     '("KeyD" "KeyF" "KeyK" "ShiftLeft")))
+      (romacs-game-input-tests--keys '(reset nil nil nil))))
+  (romacs-game-input-tests--with-game 'hoi4
+    (romacs-game-input-tests--keys '("KeyF" t nil (shift control)))
+    (should-not romacs-game-input-tests--sent)))
 
 (provide 'romacs-game-input-tests)
 ;;; romacs-game-input-tests.el ends here

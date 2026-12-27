@@ -84,7 +84,7 @@ same buffer. First launch can take several minutes.
 
 | In the game buffer | Action |
 | --- | --- |
-| `C-f`, `C-b`, `C-n`, `C-p` | HOI4 arrows or Sekiro D, A, S, W respectively |
+| `C-f`, `C-b`, `C-n`, `C-p` | Pan in HOI4 or turn the Sekiro camera right, left, down, up |
 | `C-c C-k` | Edit a key for this buffer, or choose `unbind` |
 | `C-c C-m` | Toggle relative mouse capture. `C-g` releases it |
 | `M-x romacs-game-input-apply-profile` | Reapply a named profile, or clear remaps |
@@ -94,6 +94,28 @@ same buffer. First launch can take several minutes.
 After a game ends or fails, press `q` to close its status card.
 On failure, the card includes up to five recent lines from the game's
 standard error stream when available.
+
+### Sekiro controls
+
+Move with WASD. Tap a camera chord to nudge the view or hold it to turn.
+You can keep moving while turning. The visible pointer stays in Romacs.
+Click once inside the game or press `C-c C-m` to capture it. The first
+click only grabs the mouse. Press `C-g` to release it.
+
+| Action | Key | With Control held |
+| --- | --- | --- |
+| Attack | `j` | `C-j` |
+| Deflect or hold to guard | `k` | `C-k` |
+| Lock on or reset view | `l` | `C-l` |
+| Dodge or hold to sprint | `;` or Shift | `C-o` |
+
+Use `h` for the prosthetic tool, `f` for the grapple and Space to jump.
+`C-;` stays available for Romacs. These bindings assume Sekiro's default
+keyboard and mouse settings. To use the previous movement chords and
+absolute pointer, run `M-x romacs-game-input-apply-profile` and choose
+`sekiro-menu`. Choose `sekiro` to switch back.
+
+### Saves and display
 
 **Save in the game before quitting.** Killing the buffer or changing its
 major mode also stops the game without prompting. The Proton prefix,
@@ -129,15 +151,13 @@ frames separately through Romacs surface-frames v1.
 
 ## Personal controls
 
-Add this checkout's `lisp` directory to `load-path`. You or an agent
-can evaluate the following from any buffer. The example restores the
-built-in Sekiro controls, including Space, left click and right click.
+Add this checkout's `lisp` directory to `load-path`. You or an agent can
+evaluate this example from any buffer to change how quickly the keyboard
+turns the camera. The default is 720 relative mouse units per second.
 
 ```elisp
 (require 'romacs-game)
-(romacs-game-set-keys 'sekiro
-  '(("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
-    ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3)))
+(setq romacs-game-camera-speed 480)
 ```
 
 The setter validates and replaces the whole profile. To change just
@@ -145,7 +165,7 @@ one binding, copy the existing profile and edit that copy.
 
 ```elisp
 (let ((keys (copy-tree (romacs-game-bindings 'sekiro))))
-  (setf (alist-get "C-j" keys nil nil #'equal) "RET")
+  (setf (alist-get "i" keys nil nil #'equal) 'look-up)
   (romacs-game-set-keys 'sekiro keys))
 ```
 
@@ -160,6 +180,9 @@ one binding, copy the existing profile and edit that copy.
   the reserved ones above. While Control is held, unmapped chords do not
   reach the game. Targets include letters, digits, `"SPC"`, `"RET"`, `"ESC"`,
   physical codes such as `"KeyW"`, arrow symbols and `mouse-1` through `mouse-5`.
+  Use `look-left`, `look-right`, `look-up` and `look-down` to move the camera.
+  Profiles with camera bindings allow Control chords while holding Shift.
+  Add a profile to `romacs-game-mouse-look-profiles` for click-to-capture.
   The separate Doom adapter and native HOI4 exporter require Control-to-arrow
   rules. Run those commands again after changing their profiles.
 
