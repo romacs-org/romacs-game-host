@@ -3,7 +3,8 @@ name = "romacs-game-host"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Local Steam library for Romacs"
+description = "Read local Steam game metadata for the Romacs Library"
+repository = "https://github.com/romacs-org/romacs-game-host"
 
 [dependencies]
 serde_json = "1"
