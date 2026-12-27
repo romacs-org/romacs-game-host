@@ -15,6 +15,8 @@
 (defvar-local romacs-game-input--capture nil
   "Acknowledged capture until the display delivers its release event.")
 
+(defvar-local romacs-game-input--profile nil
+  "Current (NAME REGISTRY . RULES) or nil when remaps are cleared.")
 (defvar-local romacs-game-input--edits nil
   "Buffer overrides by physical source.  A nil target disables a remap.")
 (defvar-local romacs-game-input--held nil
@@ -26,8 +28,19 @@
 (defvar-local romacs-game-input--watch nil
   "Window change function watching this buffer until the next reset.")
 
+(defun romacs-game-input--load-profile (name)
+  (cons name (cons romacs-game-key-profiles (romacs-game-key-remaps name))))
+
+(defun romacs-game-input--rules ()
+  "Refresh only when the setter or a dynamic binding replaces the registry."
+  (when (and romacs-game-input--profile
+             (not (eq (cadr romacs-game-input--profile) romacs-game-key-profiles)))
+    (setq romacs-game-input--profile
+          (romacs-game-input--load-profile (car romacs-game-input--profile))))
+  (cddr romacs-game-input--profile))
+
 (defun romacs-game-input--use-profile (profile)
-  (setq romacs-game--profile (and profile (cons profile (romacs-game-key-remaps profile)))
+  (setq romacs-game-input--profile (and profile (romacs-game-input--load-profile profile))
         romacs-game-input--edits nil))
 
 (defun romacs-game-input--check-buffer ()
@@ -64,7 +77,7 @@ Reapply after directly editing `romacs-game-key-profiles'."
          (source (romacs-game--source key))
          (edits romacs-game-input--edits)
          (rules (append edits (seq-remove (lambda (rule) (assoc (car rule) edits))
-                                          (cdr romacs-game--profile))))
+                                          (romacs-game-input--rules))))
          (current (cdr (assoc source rules)))
          (default (or (car (rassoc current romacs-game--keys)) "unbind"))
          (completion-extra-properties
@@ -160,7 +173,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
     (romacs-game-input--switch
      code pressed (and pressed (romacs-game-input--target
                                 code modifiers romacs-game-input--edits
-                                (cdr romacs-game--profile)))))))
+                                (romacs-game-input--rules)))))))
 
 (defun romacs-game-input-toggle-mouse ()
   "Toggle relative mouse input for this game.  C-g also releases the mouse."
@@ -272,7 +285,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
     (remove-hook 'romacs--sequence-start-functions #'romacs-game-input--sequence-start t)
     (remove-hook 'romacs--sequence-end-functions #'romacs-game-input--sequence-end t)
     (setq romacs-key-edge-function nil romacs-surface-pointer-function nil
-          romacs-game--profile nil romacs-game-input--edits nil romacs-game-input--capture nil)
+          romacs-game-input--profile nil romacs-game-input--edits nil romacs-game-input--capture nil)
     (romacs-game-input--release)))
 
 (provide 'romacs-game-input)

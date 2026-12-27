@@ -339,6 +339,34 @@
       (romacs-game-input-tests--keys '("KeyA" t nil nil))
       (should (equal (romacs-game-input-tests--edges) '(("Tab" t)))))))
 
+(ert-deftest romacs-game-input-temporary-profile ()
+  (romacs-game-input-tests--with-game 'hoi4
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "C-f"))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt _options &rest args) (car (last args)))))
+      (let ((romacs-game-key-profiles (copy-tree romacs-game-key-profiles)))
+        (with-temp-buffer
+          (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (ert-fail "Buffer scan"))))
+            (romacs-game-set-keys 'hoi4 '(("C-f" . "w")))))
+        (should (equal (romacs-game-input--read-binding) '("C-f" "w")))
+        (romacs-game-input-tests--keys '("KeyF" t nil (control))))
+      (romacs-game-input-tests--keys '("KeyF" nil nil nil) '("KeyF" t nil (control)))
+      (should (equal (romacs-game-input-tests--edges)
+                     '(("KeyW" t) ("KeyW" :false) ("ArrowRight" t))))
+      (should (equal (romacs-game-input--read-binding) '("C-f" "right"))))))
+
+(ert-deftest romacs-game-input-release-with-invalid-profile ()
+  (romacs-game-input-tests--with-game 'hoi4
+    (romacs-game-input-set-key "C-f" "SPC")
+    (dolist (invalid '(nil ((hoi4 ("C-b" . typo)))))
+      (romacs-game-input-tests--keys '("KeyF" t nil (control)))
+      (let ((romacs-game-key-profiles invalid))
+        (should-error (romacs-game-input-tests--keys '("KeyB" t nil (control)))
+                      :type 'user-error)
+        (romacs-game-input-tests--keys '("KeyF" nil nil nil))))
+    (should (equal (romacs-game-input-tests--edges)
+                   '(("Space" t) ("Space" :false) ("Space" t) ("Space" :false))))))
+
 (ert-deftest romacs-game-input-held-edits-and-validation ()
   (romacs-game-input-tests--with-game 'hoi4
     (romacs-game-input-set-key "a" "2")

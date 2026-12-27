@@ -20,9 +20,6 @@ Use `romacs-game-set-keys' to update running game buffers as well."
   :type '(alist :key-type symbol
                 :value-type (alist :key-type string :value-type (choice string symbol))))
 
-(defvar-local romacs-game--profile nil
-  "Active (NAME . PHYSICAL-RULES) for this game buffer, or nil.")
-
 (defconst romacs-game--reserved '("KeyC" "KeyG" "KeyX"))
 (defconst romacs-game--command-modifiers
   '("ControlLeft" "ControlRight" "AltLeft" "AltRight"
@@ -107,14 +104,10 @@ Held inputs keep their original targets.  Buffer-local edits take
 precedence until the profile is reapplied.  For persistent changes
 put this call in your init or customize `romacs-game-key-profiles'."
   (unless (and game (symbolp game)) (user-error "Expected a game symbol"))
-  (let ((profile (cons game (romacs-game--compile bindings))))
-    (setq romacs-game-key-profiles
-          (cons (cons game (mapcar #'romacs-game--copy-binding bindings))
-                (seq-remove (lambda (entry) (eq (car entry) game)) romacs-game-key-profiles)))
-    (dolist (buffer (buffer-list))
-      (when (eq game (car (buffer-local-value 'romacs-game--profile buffer)))
-        (with-current-buffer buffer (setq romacs-game--profile profile))))
-    romacs-game-key-profiles))
+  (romacs-game--compile bindings)
+  (setq romacs-game-key-profiles
+        (cons (cons game (mapcar #'romacs-game--copy-binding bindings))
+              (seq-remove (lambda (entry) (eq (car entry) game)) romacs-game-key-profiles))))
 
 (defun romacs-game-key-remaps (game)
   "Translate GAME to physical remaps for Romacs surface clients.
