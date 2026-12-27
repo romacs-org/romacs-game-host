@@ -7,6 +7,7 @@
                            (file-name-directory (or load-file-name buffer-file-name))))
 
 (defvar romacs-game-input-tests--sent nil)
+(defvar romacs-game-session--status)
 
 (defmacro romacs-game-input-tests--with-game (profile &rest body)
   (declare (indent 1))
@@ -210,11 +211,14 @@
 
 (ert-deftest romacs-game-input-capture-lifetime ()
   (romacs-game-input-tests--with-game nil
-    (let (romacs--surface-capture romacs--surface-capture-owner)
+    (let ((romacs-game-session--status 'starting)
+          romacs--surface-capture romacs--surface-capture-owner)
       (cl-letf (((symbol-function 'romacs-surface-capture-pointer)
                  (lambda (id) (setq romacs--surface-capture (cons id (current-buffer)))))
                 ((symbol-function 'romacs-surface-release-pointer)
                  (lambda () (setq romacs--surface-capture nil))))
+        (should-error (romacs-game-input-toggle-mouse) :type 'user-error)
+        (setq romacs-game-session--status 'running)
         (romacs-game-input-toggle-mouse)
         (funcall romacs-surface-pointer-function 42 'relative nil nil '(3 . -2) nil)
         (should-not romacs-game-input-tests--sent)
@@ -227,6 +231,9 @@
                          ((type . "wheel") (dx . 0) (dy . -1)))))
         (romacs-game-input-toggle-mouse)
         (should-not romacs--surface-capture)
+        (romacs-game-input-tests--keys '("KeyW" t nil nil))
+        (funcall romacs-surface-pointer-function 42 'reset nil nil 'released nil)
+        (should (assoc "KeyW" romacs-game-input--held))
         (romacs-game-input-toggle-mouse)
         (funcall romacs-surface-pointer-function 42 'reset nil nil 'released nil)
         (funcall romacs-surface-pointer-function 42 'capture nil nil 'released nil)
@@ -236,6 +243,22 @@
         (setq romacs--surface-capture (cons 99 (current-buffer)))
         (romacs-game-input-reset)
         (should (eql (car romacs--surface-capture) 99))))))
+
+(ert-deftest romacs-game-input-reset-during-grab ()
+  (romacs-game-input-tests--with-game nil
+    (let ((romacs-game-session--status 'running)
+          romacs--surface-capture romacs--surface-capture-owner)
+      (cl-letf (((symbol-function 'romacs-surface-capture-pointer)
+                 (lambda (id) (setq romacs--surface-capture (cons id (current-buffer))))))
+        (funcall romacs-surface-pointer-function 42 'down 0.3 0.4 1 nil)
+        (romacs-game-input-toggle-mouse)
+        (funcall romacs-surface-pointer-function 42 'reset nil nil 'released nil)
+        (should (romacs-game-input--mouse-owner))
+        (should-not romacs-game-input--held)
+        (should (equal (car romacs-game-input-tests--sent) '((type . "reset"))))
+        (setq romacs--surface-capture nil)
+        (funcall romacs-surface-pointer-function 42 'capture nil nil '(failed "busy") nil)
+        (should-not romacs-game-input--capture)))))
 
 (ert-deftest romacs-game-input-sekiro-defaults ()
   (romacs-game-input-tests--with-game 'sekiro

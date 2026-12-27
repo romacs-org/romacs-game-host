@@ -6,6 +6,7 @@
                            (file-name-directory (or load-file-name buffer-file-name))))
 
 (defvar romacs-game--surface)
+(defvar romacs-game-session--status)
 (declare-function romacs-game--send "romacs-game-session" (object))
 (declare-function romacs-surface-capture-pointer "crates/romacs-vm/src/prims/surface.rs" (id))
 (declare-function romacs-surface-release-pointer "crates/romacs-vm/src/prims/surface.rs" ())
@@ -117,6 +118,11 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
        (eql (car romacs--surface-capture) romacs-game--surface)
        romacs--surface-capture))
 
+(defun romacs-game-input--reset-held ()
+  (setq romacs-game-input--held nil romacs-game-input--prefix nil)
+  (romacs-game--send '((type . "reset")))
+  (romacs-game-input--leave))
+
 (defun romacs-game-input--release ()
   (when (romacs-game-input--mouse-owner)
     (romacs-surface-release-pointer))
@@ -124,9 +130,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
   (when romacs-game-input--watch
     (remove-hook 'window-state-change-functions romacs-game-input--watch)
     (setq romacs-game-input--watch nil))
-  (setq romacs-game-input--held nil romacs-game-input--prefix nil)
-  (romacs-game--send '((type . "reset")))
-  (romacs-game-input--leave))
+  (romacs-game-input--reset-held))
 
 (defun romacs-game-input--watch-selection ()
   ;; A deleted window cannot run its old buffer's local hooks.
@@ -163,7 +167,8 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
   "Toggle relative mouse input for this game.  C-g also releases the mouse."
   (interactive nil romacs-game-mode)
   (romacs-game-input--check-buffer)
-  (unless (and romacs-game--surface (eq (window-buffer) (current-buffer)))
+  (unless (and romacs-game--surface (eq romacs-game-session--status 'running)
+               (eq (window-buffer) (current-buffer)))
     (user-error "Select a game with a live picture"))
   (if (romacs-game-input--mouse-owner)
       (romacs-game-input--release)
@@ -206,9 +211,11 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
        (romacs-game-input--switch data (eq kind 'down) data))
       ('wheel (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data)))))
       ('reset
-       (unless (and (romacs-game-input--mouse-owner)
-                    (not (eq romacs--surface-capture-owner romacs--surface-capture)))
-         (romacs-game-input--release))))))
+       ;; Existing absolute presses end before a pending grab is decided.
+       ;; An old grab's reset must not clear input pressed since its release.
+       (cond ((null romacs--surface-capture-owner) (romacs-game-input--reset-held))
+             ((eq romacs--surface-capture-owner (romacs-game-input--mouse-owner))
+              (romacs-game-input--release)))))))
 
 (defun romacs-game-input-map ()
   "Return a parent keymap consuming ordinary events sent as game input."
