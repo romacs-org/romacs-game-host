@@ -151,7 +151,10 @@ fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
     let Some(surface) = handshake(stream, width, height, &stop)? else {
         return Ok(());
     };
-    let mut display = Display::start(dir.path(), width, height)?;
+    let mut display = match Display::start(dir.path(), width, height, &stop) {
+        Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
+        result => result?,
+    };
     let screen = X11::new(display.connect()?, width, height)?;
     let capture = display.connect()?;
     display.configure(&mut command);

@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,15 +35,16 @@ struct Server {
 }
 
 impl Display {
-    pub(super) fn start(dir: &Path, width: u16, height: u16) -> Result<Self> {
+    pub(super) fn start(dir: &Path, width: u16, height: u16, stop: &AtomicBool) -> Result<Self> {
         ensure!(width > 0 && height > 0, "empty display geometry");
-        let weston = start_weston(dir, width, height)?;
+        let weston = start_weston(dir, width, height, stop)?;
         let mut random = File::open("/dev/urandom")?;
         let (number, listener) = reserve_display(&mut random)?;
         let mut cookie = [0; 16];
         random.read_exact(&mut cookie)?;
         let authority = write_authority(dir, number, &cookie)?;
-        let xwayland = start_xwayland(dir, number, listener, authority.path(), width, height)?;
+        let xwayland =
+            start_xwayland(dir, number, listener, authority.path(), width, height, stop)?;
         let heartbeat = watch_xwayland(&xwayland.child)?;
         let mut display = Self {
             xwayland,
@@ -167,7 +169,7 @@ fn mesa_env(command: &mut Command) {
     }
 }
 
-fn start_weston(dir: &Path, width: u16, height: u16) -> Result<Server> {
+fn start_weston(dir: &Path, width: u16, height: u16, stop: &AtomicBool) -> Result<Server> {
     let weston = env::var_os("ROMACS_GAME_WESTON")
         .unwrap_or_else(|| option_env!("ROMACS_GAME_WESTON").unwrap_or("weston").into());
     let mut command = Command::new(weston);
@@ -188,9 +190,10 @@ fn start_weston(dir: &Path, width: u16, height: u16) -> Result<Server> {
         .arg(format!("--width={width}"))
         .arg(format!("--height={height}"));
     let socket = dir.join(WAYLAND);
-    Server::start("Weston", command, || {
+    Server::start("Weston", command, stop, || {
         Ok(socket.metadata().is_ok_and(|m| m.file_type().is_socket()))
     })
+    .map_err(|err| with_log(err, &dir.join("weston.log")))
 }
 
 fn start_xwayland(
@@ -200,6 +203,7 @@ fn start_xwayland(
     auth: &Path,
     width: u16,
     height: u16,
+    stop: &AtomicBool,
 ) -> Result<Server> {
     let ready = tempfile::tempfile_in(dir)?;
     let binary = env::var_os("ROMACS_GAME_XWAYLAND").unwrap_or_else(|| {
@@ -222,7 +226,7 @@ fn start_xwayland(
         .arg("-geometry")
         .arg(format!("{width}x{height}"));
     let expected = format!("{number}\n");
-    Server::start("Xwayland", command, || {
+    Server::start("Xwayland", command, stop, || {
         let mut buf = [0; 16];
         let count = ready.read_at(&mut buf, 0)?;
         ensure!(
@@ -231,6 +235,20 @@ fn start_xwayland(
         );
         Ok(count == expected.len())
     })
+    .map_err(|err| with_log(err, &dir.join("xwayland.log")))
+}
+
+fn with_log(error: anyhow::Error, path: &Path) -> anyhow::Error {
+    let mut tail = [0; 1536];
+    let mut read = || {
+        let file = File::open(path)?;
+        let offset = file.metadata()?.len().saturating_sub(tail.len() as u64);
+        file.read_at(&mut tail, offset)
+    };
+    match read() {
+        Ok(n) if n > 0 => error.context(String::from_utf8_lossy(&tail[..n]).trim().to_owned()),
+        _ => error,
+    }
 }
 
 fn server_env(command: &mut Command, dir: &Path, log: &str) -> Result<()> {
@@ -258,8 +276,10 @@ impl Server {
     fn start(
         name: &'static str,
         mut command: Command,
+        stop: &AtomicBool,
         ready: impl Fn() -> Result<bool>,
     ) -> Result<Self> {
+        ensure!(!stop.load(Ordering::Relaxed), "Cancelled {name} startup");
         let child = command
             .spawn()
             .with_context(|| format!("starting {name}"))?;
@@ -267,6 +287,7 @@ impl Server {
         let mut server = Self { name, child };
         let deadline = Instant::now() + Duration::from_secs(10);
         while !ready()? {
+            ensure!(!stop.load(Ordering::Relaxed), "Cancelled {name} startup");
             server.check()?;
             ensure!(Instant::now() < deadline, "{name} startup timed out");
             thread::sleep(Duration::from_millis(10));
@@ -309,6 +330,32 @@ mod tests {
     use x11rb::errors::ConnectError;
 
     #[test]
+    fn failed_start_reports_only_the_tail_of_the_log() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("weston.log");
+        std::fs::write(&path, format!("old line{}GL unavailable", " ".repeat(2000)))?;
+        let err = with_log(anyhow::anyhow!("Weston exited"), &path);
+        let text = format!("{err:#}");
+        assert!(text.contains("GL unavailable") && text.contains("Weston exited"));
+        assert!(!text.contains("old line"));
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_during_start_skips_readiness_timeout() {
+        let stop = AtomicBool::new(false);
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let start = Instant::now();
+        let result = Server::start("fixture", command, &stop, || {
+            stop.store(true, Ordering::Relaxed);
+            Ok(false)
+        });
+        assert!(matches!(result, Err(e) if e.to_string().contains("Cancelled")));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
     fn failed_start_closes_child_socket() -> Result<()> {
         let (mut peer, socket) = UnixStream::pair()?;
         peer.set_nonblocking(true)?;
@@ -318,7 +365,9 @@ mod tests {
             .stdin(OwnedFd::from(socket))
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let result = Server::start("fixture", command, || bail!("invalid readiness"));
+        let result = Server::start("fixture", command, &AtomicBool::new(false), || {
+            bail!("invalid readiness")
+        });
         assert!(matches!(result, Err(e) if e.to_string() == "invalid readiness"));
         assert_eq!(peer.read(&mut [0])?, 0);
         Ok(())
@@ -330,7 +379,7 @@ mod tests {
         let dir = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
-        let display = Display::start(dir.path(), 1280, 720)?;
+        let display = Display::start(dir.path(), 1280, 720, &AtomicBool::new(false))?;
         kill_process(Pid::from_child(&display.xwayland.child), Signal::STOP)?;
         let start = Instant::now();
         assert!(display.connect().is_err());
@@ -344,7 +393,7 @@ mod tests {
         let dir = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
-        let mut display = Display::start(dir.path(), 1280, 720)?;
+        let mut display = Display::start(dir.path(), 1280, 720, &AtomicBool::new(false))?;
         assert!(matches!(
             RustConnection::connect_to_stream(display.stream()?, 0),
             Err(ConnectError::SetupFailed(_))
