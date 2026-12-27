@@ -257,6 +257,7 @@ They share one surface, which must fit each."
 (defvar romacs-game-session-ended-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "q") #'romacs-game-quit)
+    (define-key map (kbd "C-c C-f") #'romacs-game-toggle-fullscreen)
     (define-key map (kbd "C-c C-q") #'romacs-game-quit)
     (set-keymap-parent map special-mode-map)
     map)

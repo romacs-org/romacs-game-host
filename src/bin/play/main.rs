@@ -161,8 +161,7 @@ fn handshake(
     Ok(Some(surface))
 }
 
-fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
-    let stop = Arc::new(AtomicBool::new(false));
+fn controls(stop: &Arc<AtomicBool>) -> Result<mpsc::Receiver<Result<Value>>> {
     for signal in [SIGHUP, SIGINT, SIGTERM] {
         signal_hook::flag::register(signal, stop.clone())?;
     }
@@ -176,6 +175,16 @@ fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
             }
         },
     );
+    Ok(rx)
+}
+
+fn session(
+    mut command: Command,
+    width: u16,
+    height: u16,
+    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Result<Value>>,
+) -> Result<()> {
     let dir = tempfile::Builder::new()
         .prefix("romacs-game-")
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -226,9 +235,14 @@ fn run() -> Result<()> {
         height,
         target,
     } = control::parse(std::env::args_os().skip(1).collect())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let rx = controls(&stop)?;
     let (command, _prefix_lock) = match target {
         Target::Hoi4(root) => {
-            let (command, lock) = launch::hoi4(root)?;
+            let (command, lock) = match launch::hoi4(root, &stop) {
+                Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
+                result => result?,
+            };
             (command, Some(lock))
         }
         Target::Local(argv) => {
@@ -238,7 +252,7 @@ fn run() -> Result<()> {
         }
     };
     children::adopt()?;
-    let result = session(command, width, height);
+    let result = session(command, width, height, stop, rx);
     children::finish().context("Cleaning up game processes")?;
     result
 }

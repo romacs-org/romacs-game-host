@@ -86,6 +86,8 @@ and loading can take several minutes. No camera mod is needed.
 | `C-c C-q` | Stop the game and close the buffer immediately |
 
 After a game ends or fails, press `q` to close its status card.
+On failure, the card includes up to five recent lines from the game's
+standard error stream when available.
 
 **Save in the game before quitting.** Killing the buffer or changing its
 major mode also stops the game without prompting. The Proton prefix,
@@ -96,7 +98,8 @@ and settings. Programs still have your user permissions. Only run trusted
 programs. Steam Cloud, DLC, overlay, multiplayer and audio are unverified.
 
 The picture scales to fit the window. Set `romacs-game-resolution` before
-launch to change the default 1280×720. Use the normal pointer, clicks
+launch to change the default 1280×720. Local X11 programs must keep the
+private display at its launch resolution. Use the normal pointer, clicks
 and wheel. Romacs keeps Control, Alt and Meta for commands and remapping,
 so game shortcuts such as Ctrl-click are unavailable. `C-c`, `C-x` and
 `C-g` stay reserved. Numeric keypad keys and relative mouse capture are

@@ -1,17 +1,19 @@
 use anyhow::{Context, Result, ensure};
 use romacs_game_host::{manifests, steam_root};
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const HOI4: u32 = 394360;
 const PROTON: u32 = 1493710;
 
 /// Keep the returned directory lock open until the host has stopped the game.
-pub(super) fn hoi4(root: Option<PathBuf>) -> Result<(Command, File)> {
+pub(super) fn hoi4(root: Option<PathBuf>, stop: &AtomicBool) -> Result<(Command, File)> {
     let root = match root {
         Some(path) => path,
         None => steam_root().map_err(anyhow::Error::msg)?,
@@ -26,10 +28,10 @@ pub(super) fn hoi4(root: Option<PathBuf>) -> Result<(Command, File)> {
                 .map(|home| home.join(".local/share"))
         })
         .context("Set XDG_DATA_HOME or HOME to an absolute path for the HOI4 prefix")?;
-    prepare(&root, &data)
+    prepare(&root, &data, stop)
 }
 
-fn prepare(root: &Path, data: &Path) -> Result<(Command, File)> {
+fn prepare(root: &Path, data: &Path, stop: &AtomicBool) -> Result<(Command, File)> {
     ensure!(
         root.join("steamapps").is_dir() && !root.as_os_str().is_empty(),
         "Missing Steam library at {}",
@@ -44,7 +46,7 @@ fn prepare(root: &Path, data: &Path) -> Result<(Command, File)> {
             rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
         })
         .context("Missing installed Proton - Experimental (1493710) with executable proton")?;
-    let (prefix, lock) = lock_prefix(data)?;
+    let (prefix, lock) = lock_prefix(data, stop)?;
     Ok((command(&root, &game, &proton, &prefix), lock))
 }
 
@@ -89,12 +91,26 @@ fn private_dir(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn lock_prefix(data: &Path) -> Result<(PathBuf, File)> {
+// Frames can end before the previous host finishes reaping Proton's helpers.
+fn wait_for_prefix(lock: &File, stop: &AtomicBool, deadline: Instant) -> Result<()> {
+    loop {
+        ensure!(!stop.load(Ordering::Relaxed), "Launch cancelled");
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn lock_prefix(data: &Path, stop: &AtomicBool) -> Result<(PathBuf, File)> {
     fs::create_dir_all(data)?;
     let base = private_dir(&data.canonicalize()?, "romacs-game")?;
     let prefix = private_dir(&base, &HOI4.to_string())?;
     let lock = File::open(&prefix)?;
-    lock.try_lock().with_context(|| {
+    wait_for_prefix(&lock, stop, Instant::now() + Duration::from_secs(5)).with_context(|| {
         format!(
             "Cannot lock HOI4 prefix {} (already running?)",
             prefix.display()
@@ -139,6 +155,10 @@ mod tests {
     use std::ffi::OsStr;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use tempfile::{TempDir, tempdir};
+
+    fn prepare(root: &Path, data: &Path) -> Result<(Command, File)> {
+        super::prepare(root, data, &AtomicBool::new(false))
+    }
 
     fn install(root: &Path, id: u32, dir: &str, file: &str) -> Result<()> {
         let apps = root.join("steamapps");
@@ -272,9 +292,18 @@ mod tests {
         assert!(docs.symlink_metadata()?.is_dir());
         fs::write(docs.join("save"), b"keep")?;
         symlink("./Documents", user.join("My Documents"))?;
-        assert!(prepare(root, &data).is_err());
-        drop(lock);
+        let next = File::open(data.join("romacs-game/394360"))?;
+        assert!(wait_for_prefix(&next, &AtomicBool::new(false), Instant::now()).is_err());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(wait_for_prefix(&next, &AtomicBool::new(true), deadline).is_err());
+        assert!(Instant::now() < deadline);
+        let cleanup = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(lock);
+        });
         let _second = prepare(root, &data)?;
+        cleanup.join().unwrap();
+        assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
         assert_eq!(fs::read(docs.join("save"))?, b"keep");
         Ok(())
     }

@@ -204,6 +204,7 @@ echo eof >>\"$dir/input\"\n")
       (should-not (buffer-local-value 'romacs-game-session--failure buffer))
       (with-current-buffer buffer
         (should (eq (key-binding "q") #'romacs-game-quit))
+        (should (eq (key-binding (kbd "C-c C-f")) #'romacs-game-toggle-fullscreen))
         (should (string-search "Close" (buffer-string))))
       (should (eq buffer (romacs-game-start "A" nil '("--appid" "1"))))
       (let ((new (romacs-game-session-tests--process buffer)))
