@@ -104,6 +104,22 @@
                                   :max-height height)))
         (when image (propertize " " 'display image))))))
 
+(declare-function romacs-game-start "romacs-game-session" (name profile args))
+
+(defun romacs-steam--buffer-playable-p (game)
+  (and (eq system-type 'gnu/linux) (plist-get game :installed)
+       (eql (plist-get game :id) 394360)))
+
+(defun romacs-steam--start-buffer (game)
+  (unless (romacs-steam--buffer-playable-p game)
+    (user-error "No game buffer profile for this installation"))
+  (let ((load-path (cons romacs-steam--directory load-path)))
+    (require 'romacs-game-session))
+  (romacs-game-start
+   (plist-get game :name) 'hoi4
+   (append (when romacs-steam-root (list "--root" (expand-file-name romacs-steam-root)))
+           (list "--appid" (number-to-string (plist-get game :id))))))
+
 (defun romacs-steam--card (game)
   "Present GAME using the same card and key faces as Library."
   (let* ((installed (plist-get game :installed))
@@ -113,8 +129,10 @@
                                     :state-tone (and installed 'success)))
          (meta (format "Steam  ·  App ID %d%s" (plist-get game :id)
                        (if played (concat "  ·  Last played " played) "")))
-         (keys (if installed '((romacs-steam-play . "Play via Steam"))
-                 '((romacs-steam-open . "Show in Steam")))))
+         (keys (append (when (romacs-steam--buffer-playable-p game)
+                         '((romacs-steam-play-in-buffer . "Play in Romacs")))
+                       (if installed '((romacs-steam-play . "Play via Steam"))
+                         '((romacs-steam-open . "Show in Steam"))))))
     (romacs-ui-card
      (string-join (delq nil (list (propertize meta 'face 'romacs-ui-card-note)
                                   (romacs-steam--art (plist-get game :cover))
@@ -146,7 +164,10 @@
     (if (not (plist-get romacs-steam--game :installed))
         (message "Game is no longer installed")
       (condition-case err
-          (progn
+          (if (eq play 'buffer)
+              (if (eq (window-buffer (selected-window)) (current-buffer))
+                  (romacs-steam--start-buffer romacs-steam--game)
+                (message "Select the game card to play in Romacs"))
             (romacs-steam--launch (format "steam://rungameid/%d" romacs-steam--id))
             (message "Asked Steam to play %s" (plist-get romacs-steam--game :name)))
         (error (message "%s" (error-message-string err)))))))
@@ -177,6 +198,15 @@
   (message "Checking installation of %s…" (plist-get romacs-steam--game :name))
   (romacs-steam--check t))
 
+(defun romacs-steam-play-in-buffer ()
+  "Recheck the selected game and start it in a Romacs buffer."
+  (interactive nil romacs-steam-game-mode)
+  (when romacs-steam--request (user-error "Checking Steam"))
+  (unless (romacs-steam--buffer-playable-p romacs-steam--game)
+    (user-error "Play in Romacs requires an installed Hearts of Iron IV on Linux"))
+  (message "Checking installation of %s…" (plist-get romacs-steam--game :name))
+  (romacs-steam--check 'buffer))
+
 (defun romacs-steam-open ()
   "Ask Steam to play this game or show its library page."
   (interactive nil romacs-steam-game-mode)
@@ -193,6 +223,7 @@
 
 (defvar-keymap romacs-steam-game-mode-map
   :parent special-mode-map
+  "i" #'romacs-steam-play-in-buffer
   "p" #'romacs-steam-play
   "o" #'romacs-steam-open
   "g" #'romacs-steam-refresh
@@ -204,6 +235,7 @@
   :description "Steam"
   :exit-key "C-g"
   :group "Game"
+  romacs-steam-play-in-buffer ("Play in Romacs" :if (lambda () (romacs-steam--buffer-playable-p romacs-steam--game)))
   romacs-steam-play ("Play via Steam" :if (lambda () (plist-get romacs-steam--game :installed)))
   romacs-steam-open ("Show in Steam" :if (lambda () (and romacs-steam--game (not (plist-get romacs-steam--game :installed)))))
   romacs-steam-refresh "Refresh"

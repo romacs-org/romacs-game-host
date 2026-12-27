@@ -54,6 +54,8 @@
   (call-interactively (key-binding (kbd key))))
 
 (defun romacs-steam-tests--settle ()
+  ;; Library can restore the Lisp caller while displaying the new card.
+  (set-buffer (window-buffer (selected-window)))
   (let ((limit (+ (float-time) 12)))
     (while (and (< (float-time) limit)
                 (or (library-refreshing-p) (bound-and-true-p romacs-steam--request)))
@@ -121,6 +123,28 @@
       (romacs-steam-tests--settle)
       (should (string-match-p "Game unavailable" (buffer-string)))
       (should-error (romacs-steam-open) :type 'user-error))))
+
+(ert-deftest romacs-steam-buffer-launch ()
+  (skip-unless (eq system-type 'gnu/linux))
+  (romacs-steam-tests--with-host
+    (romacs-steam)
+    (romacs-steam-tests--settle)
+    (romacs-steam-tests--key "RET")
+    (romacs-steam-tests--settle)
+    (should (string-match-p "Play in Romacs" (buffer-string)))
+    (let (launched)
+      (cl-letf (((symbol-function 'romacs-steam--start-buffer)
+                 (lambda (game) (push (plist-get game :id) launched))))
+        (romacs-steam-tests--key "i")
+        (romacs-steam-tests--settle)
+        (should (equal launched '(394360)))
+        (romacs-steam-tests--reply
+         (concat "{\"games\":[" (string-replace "true" "false" romacs-steam-tests--installed) "],\"warnings\":[]}"))
+        (romacs-steam-tests--key "i")
+        (romacs-steam-tests--settle)
+        (should (equal launched '(394360)))
+        (should-error (romacs-steam-play-in-buffer) :type 'user-error)
+        (should-not (file-exists-p (concat romacs-steam-program ".args")))))))
 
 (ert-deftest romacs-steam-link-identity ()
   (romacs-steam-tests--with-host
