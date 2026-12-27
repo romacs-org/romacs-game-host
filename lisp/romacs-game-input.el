@@ -40,24 +40,30 @@ Held keys keep their targets until released.  Reapply after editing
   (interactive
    (let ((profiles (mapcar (lambda (entry) (symbol-name (car entry)))
                            romacs-game-key-profiles)))
-     (list (intern (completing-read "Game profile (nil to clear): "
-                                    (cons "nil" profiles) nil t)))))
+     (let ((choice (completing-read "Game profile: " (cons "Clear remaps" profiles) nil t)))
+       (list (unless (equal choice "Clear remaps") (intern choice))))))
   (romacs-game-input--check-buffer)
   (setq romacs-game-input--remaps (romacs-game-input--rules profile)))
+
+(defun romacs-game-input--rule (chord direction)
+  "Validate CHORD even when unbinding and return its physical rule."
+  (let ((romacs-game-key-profiles `((local (,chord . ,(or direction 'up))))))
+    (seq-find (lambda (entry) (consp (car entry))) (romacs-game-input--rules 'local))))
 
 (defun romacs-game-input-set-key (chord direction)
   "Bind CHORD, a string like \"C-f\", to DIRECTION in this game buffer.
 DIRECTION is left, right, up, down or nil to unbind.  Changes affect
 new presses only.  Use `romacs-game-set-keys' to edit a named profile."
   (interactive
-   (list (read-string "Control chord (e.g. C-f): ")
-         (intern (completing-read "Arrow (nil to unbind): "
-                                  '("left" "right" "up" "down" "nil") nil t))))
+   (let* ((key (read-string "Control chord (e.g. C-f): "))
+          (physical (car (romacs-game-input--rule key nil)))
+          (current (cdr (assoc physical romacs-game-input--remaps)))
+          (prompt (format "Bind %s (currently %s): " key
+                          (if current (downcase (string-remove-prefix "Arrow" current)) "unbound")))
+          (choice (completing-read prompt '("left" "right" "up" "down" "unbind") nil t)))
+     (list key (unless (equal choice "unbind") (intern choice)))))
   (romacs-game-input--check-buffer)
-  ;; Compile even an unbinding to validate the chord and get its physical key.
-  (let* ((romacs-game-key-profiles `((local (,chord . ,(or direction 'up)))))
-         (rule (seq-find (lambda (entry) (consp (car entry)))
-                         (romacs-game-input--rules 'local)))
+  (let* ((rule (romacs-game-input--rule chord direction))
          (rest (seq-remove (lambda (entry) (equal (car rule) (car entry)))
                            romacs-game-input--remaps)))
     (setq romacs-game-input--remaps (if direction (cons rule rest) rest))))

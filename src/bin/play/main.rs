@@ -104,6 +104,25 @@ fn supervise(
     Ok(())
 }
 
+fn handshake(
+    stream: UnixStream,
+    width: u16,
+    height: u16,
+    stop: &AtomicBool,
+) -> Result<Option<Surface>> {
+    let hello = thread::spawn(move || Surface::new(stream, width, height));
+    while !hello.is_finished() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let surface = hello
+        .join()
+        .map_err(|_| anyhow::anyhow!("Surface handshake failed"))??;
+    Ok(Some(surface))
+}
+
 fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [SIGHUP, SIGINT, SIGTERM] {
@@ -129,16 +148,9 @@ fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
     let Some(stream) = connect(listener, &stop)? else {
         return Ok(());
     };
-    let hello = thread::spawn(move || Surface::new(stream, width, height));
-    while !hello.is_finished() {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let surface = hello
-        .join()
-        .map_err(|_| anyhow::anyhow!("Surface handshake failed"))??;
+    let Some(surface) = handshake(stream, width, height, &stop)? else {
+        return Ok(());
+    };
     let mut display = Display::start(dir.path(), width, height)?;
     let screen = X11::new(display.connect()?, width, height)?;
     let capture = display.connect()?;

@@ -74,13 +74,13 @@ Install the Windows build of HOI4 and Proton Experimental through Steam.
 Run `M-x romacs-steam`, select Hearts of Iron IV, press `RET`, then `i`.
 The card rechecks the installation. The host starts the installed
 `hoi4.exe` directly under Proton, skips the Paradox launcher and shows the
-game on a private display in `*Game: Hearts of Iron IV*`. Initial setup
+game on a private display in `*Hearts of Iron IV*`. Initial setup
 and loading can take several minutes. No camera mod is needed.
 
 | In the game buffer | Action |
 | --- | --- |
 | `C-f`, `C-b`, `C-n`, `C-p` | Hold to pan right, left, down or up |
-| `C-c k` | Type a chord such as `C-f`, then choose an arrow or `nil` for this buffer |
+| `C-c k` | Type a chord such as `C-f`, then choose an arrow or `unbind` for this buffer |
 | `M-x romacs-game-input-apply-profile` | Reapply a named profile, or clear remaps |
 | `C-c C-f` | Toggle fullscreen |
 | `C-c C-q` | Stop the game and close the buffer immediately |

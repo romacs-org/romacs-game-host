@@ -78,16 +78,6 @@ The size comes first: what follows -- belongs to the game."
   `(,program "--width" ,(number-to-string (car resolution))
              "--height" ,(number-to-string (cdr resolution)) ,@args))
 
-(defun romacs-game-session--title (name status failure)
-  "The header text for game NAME with STATUS and FAILURE.
-A header line reads % as a construct, so it is doubled."
-  (string-replace
-   "%" "%%"
-   (format " %s · %s  " name
-           (if failure
-               (concat "failed: " (car (split-string failure "\n")))
-             status))))
-
 (defun romacs-game-session--notice (name status failure log)
   "The buffer text for game NAME while it has no picture.
 STATUS, FAILURE and LOG, the host's latest stderr, say why."
@@ -351,14 +341,12 @@ A host that exits closes its stream first, which is no failure."
 
 (defun romacs-game-session--header ()
   "The header line of a game buffer."
-  (romacs-key-hints-after
-   (romacs-game-session--title romacs-game-session--name romacs-game-session--status
-                               romacs-game-session--failure)
+  (romacs-key-hints
    (cons '(romacs-game-quit . "quit")
          (when (eq romacs-game-session--status 'running)
            '((romacs-game-input-set-key . "bind key")
              (romacs-game-toggle-fullscreen . "fullscreen"))))
-   'default))
+   'default (window-width)))
 
 (defvar romacs-game-mode-map
   (let ((map (make-sparse-keymap)))
@@ -380,14 +368,19 @@ Killing the buffer or changing its mode quits the game.
   (add-hook 'change-major-mode-hook #'romacs-game-session--teardown nil t)
   (romacs-game-session--hook t))
 
+(put 'romacs-game-mode 'no-clone t)
+(put 'romacs-game-mode 'no-clone-indirect t)
+
 (defun romacs-game-quit ()
   "Quit the game in the current buffer and kill the buffer."
   (interactive nil romacs-game-mode)
+  (unless (eq major-mode 'romacs-game-mode) (user-error "Select a game buffer"))
   (kill-buffer (current-buffer)))
 
 (defun romacs-game-toggle-fullscreen ()
   "Show the game alone, edge to edge, or put things back."
   (interactive nil romacs-game-mode)
+  (unless (eq major-mode 'romacs-game-mode) (user-error "Select a game buffer"))
   (romacs-surface-view-toggle-fullscreen)
   (romacs-game-session--fit))
 
@@ -402,7 +395,7 @@ Killing the buffer or changing its mode quits the game.
 
 (defun romacs-game-session--new-buffer (name)
   "A buffer for a new game NAME, reusing one whose game has ended."
-  (let* ((title (format "*Game: %s*" name))
+  (let* ((title (format "*%s*" name))
          (old (get-buffer title)))
     (if (and old (with-current-buffer old
                    (and (eq major-mode 'romacs-game-mode)
