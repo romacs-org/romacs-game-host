@@ -85,8 +85,8 @@ same buffer. First launch can take several minutes.
 | In the game buffer | Action |
 | --- | --- |
 | `C-f`, `C-b`, `C-n`, `C-p` | HOI4 arrows or Sekiro D, A, S, W respectively |
-| `C-c k` | Edit a key for this buffer, or choose `unbind` |
-| `C-c m` | Toggle relative mouse capture. `C-g` releases it |
+| `C-c C-k` | Edit a key for this buffer, or choose `unbind` |
+| `C-c C-m` | Toggle relative mouse capture. `C-g` releases it |
 | `M-x romacs-game-input-apply-profile` | Reapply a named profile, or clear remaps |
 | `C-c C-f` | Toggle fullscreen |
 | `C-c C-q` | Stop the game and close the buffer immediately |
@@ -109,7 +109,7 @@ private display at its launch resolution. Use the normal pointer, clicks
 and wheel. Romacs keeps Control, Alt and Meta for commands and remapping,
 so game shortcuts such as Ctrl-click are unavailable. `C-c`, `C-x` and
 `C-g` stay reserved. Numeric keypad keys are unsupported. Capture is opt-in.
-After losing focus, use `C-c m` to capture again.
+After losing focus, use `C-c C-m` to capture again.
 
 With the checkout's Lisp directory on `load-path`, agents and Lisp callers
 can also start a local X11 program with explicit arguments, then edit its
@@ -145,7 +145,7 @@ one binding, copy the existing profile and edit that copy.
 ```
 
 - Changes apply immediately to buffers using that profile. Held keys keep
-  their original targets until release. Buffer edits made with `C-c k`
+  their original targets until release. Buffer edits made with `C-c C-k`
   or `romacs-game-input-set-key` take priority, including local unbinds.
   Reapply the profile to discard local edits. No desktop input is intercepted.
 - Put the setter call in your init for persistence. A saved custom value of

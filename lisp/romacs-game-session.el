@@ -375,8 +375,8 @@ A host that exits closes its stream first, which is no failure."
 
 (defvar romacs-game-mode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-c k") #'romacs-game-input-set-key)
-    (define-key map (kbd "C-c m") #'romacs-game-input-toggle-mouse)
+    (define-key map (kbd "C-c C-k") #'romacs-game-input-set-key)
+    (define-key map (kbd "C-c C-m") #'romacs-game-input-toggle-mouse)
     (define-key map (kbd "C-c C-q") #'romacs-game-quit)
     (define-key map (kbd "C-c C-f") #'romacs-game-toggle-fullscreen)
     (set-keymap-parent map (romacs-game-input-map))
