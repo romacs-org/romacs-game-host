@@ -95,12 +95,42 @@ fn decimal(s: &str) -> Option<u32> {
     }
 }
 
-fn installed(id: u32, fields: &Fields) -> io::Result<Option<Installed>> {
+fn fully_installed(id: u32, fields: &Fields) -> io::Result<bool> {
     let number = |key| text(fields, key).and_then(decimal);
     if id == 0 || number("appid") != Some(id) {
         return Err(io::Error::other("missing or mismatched appid"));
     }
-    if number("stateflags").ok_or_else(|| io::Error::other("invalid StateFlags"))? & 4 == 0 {
+    let flags = number("stateflags").ok_or_else(|| io::Error::other("invalid StateFlags"))?;
+    Ok(flags & 4 != 0)
+}
+
+/// Find a game or tool only when its manifest and canonical file agree.
+/// Both names must be single path components supplied by the caller.
+pub fn installed_executable(root: &Path, id: u32, dir: &str, file: &str) -> Option<PathBuf> {
+    if [dir, file]
+        .iter()
+        .any(|name| Path::new(name).file_name() != Some(name.as_ref()))
+    {
+        return None;
+    }
+    library_dirs(root, &mut Vec::new())
+        .into_iter()
+        .find_map(|apps| {
+            let manifest = apps.join(format!("appmanifest_{id}.acf"));
+            if manifest.canonicalize().ok()? != manifest {
+                return None;
+            }
+            let fields = load(&manifest, "appstate").ok()?;
+            if !fully_installed(id, &fields).ok()? || text(&fields, "installdir")? != dir {
+                return None;
+            }
+            let path = apps.join("common").join(dir).join(file);
+            (path.canonicalize().ok()? == path && path.is_file()).then_some(path)
+        })
+}
+
+fn installed(id: u32, fields: &Fields) -> io::Result<Option<Installed>> {
+    if !fully_installed(id, fields)? {
         return Ok(None);
     }
     let name = text(fields, "name").unwrap_or_default().trim();
@@ -110,7 +140,11 @@ fn installed(id: u32, fields: &Fields) -> io::Result<Option<Installed>> {
     if is_tool(id, name) {
         return Ok(None);
     }
-    let last_played = u64::from(number("lastplayed").unwrap_or_default());
+    let last_played = u64::from(
+        text(fields, "lastplayed")
+            .and_then(decimal)
+            .unwrap_or_default(),
+    );
     Ok(Some(Installed {
         name: name.into(),
         last_played,
