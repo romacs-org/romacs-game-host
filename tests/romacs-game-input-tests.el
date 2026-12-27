@@ -420,5 +420,23 @@
                        ((type . "reset"))
                        ((type . "button") (button . 3) (pressed . t))))))))
 
+(ert-deftest romacs-game-input-other-devices-share-switches ()
+  (romacs-game-input-tests--with-game 'sekiro
+    (should (eq (romacs-game-input-profile) 'sekiro))
+    (should-error (romacs-game-input-switch "KeyW" t "SPC"))
+    (should-error (romacs-game-input-switch '(pad a) t "bad-target"))
+    (romacs-game-input-switch '(pad a) t "SPC")
+    (romacs-game-input-tests--keys '("Space" t nil nil))
+    (romacs-game-input-switch '(pad a) nil)
+    (should (equal (romacs-game-input-tests--edges) '(("Space" t))))
+    (romacs-game-input-tests--keys '("Space" nil nil nil))
+    (should (equal (romacs-game-input-tests--edges) '(("Space" t) ("Space" :false))))
+    (romacs-game-input-relative -2 5)
+    (should (equal (car romacs-game-input-tests--sent)
+                   '((type . "relative") (dx . -2) (dy . 5))))
+    (romacs-game-input-reset)
+    (should-error (romacs-game-input-switch '(pad a) t "SPC"))
+    (romacs-game-input-switch '(pad a) nil)))
+
 (provide 'romacs-game-input-tests)
 ;;; romacs-game-input-tests.el ends here

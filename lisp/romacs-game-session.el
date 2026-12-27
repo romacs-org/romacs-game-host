@@ -37,6 +37,12 @@ nil looks in this checkout's target/release, then on `exec-path'."
   :type '(choice (const :tag "Search" nil) file)
   :group 'romacs-game)
 
+(defvar romacs-game-before-launch-hook nil
+  "Run in a new game buffer after input setup, before starting its host.")
+
+(defvar-local romacs-game-host-prefix nil
+  "Optional list of program and arguments to prepend to this game's host.")
+
 (defcustom romacs-game-resolution '(1280 . 720)
   "Width and height in pixels of the screen a new game gets.
 Romacs scales the picture to the window."
@@ -123,6 +129,12 @@ or set `romacs-game-play-program'")))))
   "Whether the current buffer's game takes input."
   (and (not (eq romacs-game-session--status 'ended))
        (process-live-p romacs-game-session--process)))
+
+(defun romacs-game-running-p ()
+  "Whether the current buffer has a running game with a live picture."
+  (and (eq major-mode 'romacs-game-mode)
+       (eq romacs-game-session--status 'running)
+       (romacs-game-session--live-p)))
 
 (defun romacs-game--send (object)
   "Send OBJECT, an alist `json-serialize' takes, to the current buffer's game.
@@ -445,8 +457,10 @@ Killing the buffer or changing its mode quits the game.
   (condition-case err
       (progn
         (romacs-game-input-enable profile)
+        (run-hooks 'romacs-game-before-launch-hook)
         (romacs-game-session--spawn
-         (romacs-game-session--command program romacs-game-resolution args)))
+         (append romacs-game-host-prefix
+                 (romacs-game-session--command program romacs-game-resolution args))))
     (error (romacs-game-session--finish (error-message-string err))
            (signal (car err) (cdr err)))))
 

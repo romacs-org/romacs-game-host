@@ -166,6 +166,30 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
                  `((type . "key") (code . ,edge)))
                `((pressed . ,(if pressed t :false))))))))
 
+(defun romacs-game-input-profile ()
+  "Return the name of the current game's key profile, or nil."
+  (car romacs-game-input--profile))
+
+(defun romacs-game-input-target (target)
+  "Validate TARGET for an external switch and return its host code."
+  (romacs-game--key target))
+
+(defun romacs-game-input-switch (source pressed &optional target)
+  "Forward an external switch using the same holds as keys and clicks.
+SOURCE is a device-specific list, such as (pad a).  On press, TARGET
+is a key name, arrow or mouse button as in `romacs-game-set-keys'.
+Release only needs SOURCE.  Ignore late releases after a session ends."
+  (unless (consp source) (user-error "Expected a device and switch"))
+  (when pressed (romacs-game-input--check-buffer))
+  (when (eq romacs-key-edge-function #'romacs-game-input--key)
+    (romacs-game-input--switch source pressed (and pressed (romacs-game-input-target target)))))
+
+(defun romacs-game-input-relative (dx dy)
+  "Move the current game's pointer by DX and DY pixels."
+  (romacs-game-input--check-buffer)
+  (unless (and (numberp dx) (numberp dy)) (user-error "Expected pointer deltas"))
+  (romacs-game--send `((type . "relative") (dx . ,dx) (dy . ,dy))))
+
 (defun romacs-game-input--key (code pressed repeat modifiers)
   (cond
    ((eq code 'reset) (romacs-game-input--release))
@@ -231,7 +255,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
       ('capture (romacs-game-input--captured data))
       ('relative
        (when (romacs-game-input--capturing-p)
-         (romacs-game--send `((type . "relative") (dx . ,(car data)) (dy . ,(cdr data))))))
+         (romacs-game-input-relative (car data) (cdr data))))
       ('leave (romacs-game-input--leave))
       ('down
        (when (or (and u v) (romacs-game-input--capturing-p))
