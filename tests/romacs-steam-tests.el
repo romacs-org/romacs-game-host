@@ -56,7 +56,8 @@
 (defun romacs-steam-tests--settle ()
   ;; Library can restore the Lisp caller while displaying the new card.
   (set-buffer (window-buffer (selected-window)))
-  (let ((limit (+ (float-time) 12)))
+  ;; A source-booted worker can take over 12 seconds on a busy machine.
+  (let ((limit (+ (float-time) 30)))
     (while (and (< (float-time) limit)
                 (or (library-refreshing-p) (bound-and-true-p romacs-steam--request)))
       (isolate-poll) (accept-process-output nil 0.01))

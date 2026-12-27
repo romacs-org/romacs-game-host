@@ -354,10 +354,10 @@ A host that exits closes its stream first, which is no failure."
   (romacs-key-hints-after
    (romacs-game-session--title romacs-game-session--name romacs-game-session--status
                                romacs-game-session--failure)
-   (append (when (eq romacs-game-session--status 'running)
-             '((romacs-game-input-set-key . "bind key")
-               (romacs-game-toggle-fullscreen . "fullscreen")))
-           '((romacs-game-quit . "quit")))
+   (cons '(romacs-game-quit . "quit")
+         (when (eq romacs-game-session--status 'running)
+           '((romacs-game-input-set-key . "bind key")
+             (romacs-game-toggle-fullscreen . "fullscreen"))))
    'default))
 
 (defvar romacs-game-mode-map

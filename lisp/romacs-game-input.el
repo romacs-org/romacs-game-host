@@ -14,6 +14,8 @@
   "Alist of physical keys and the targets chosen at press time.")
 (defvar-local romacs-game-input--prefix nil
   "Non-nil while Romacs reads the rest of a command sequence.")
+(defvar-local romacs-game-input--edge nil
+  "Motion just inside the picture to stop edge scrolling on leave.")
 (defvar-local romacs-game-input--watch nil
   "Window change function watching this buffer until the next reset.")
 
@@ -78,12 +80,18 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
         (cons rest (unless (rassoc (cdr entry) rest) (cdr entry)))))
      (t (cons held nil)))))
 
+(defun romacs-game-input--leave ()
+  (when romacs-game-input--edge
+    (romacs-game--send romacs-game-input--edge)
+    (setq romacs-game-input--edge nil)))
+
 (defun romacs-game-input--release ()
   (when romacs-game-input--watch
     (remove-hook 'window-state-change-functions romacs-game-input--watch)
     (setq romacs-game-input--watch nil))
   (setq romacs-game-input--held nil romacs-game-input--prefix nil)
-  (romacs-game--send '((type . "reset"))))
+  (romacs-game--send '((type . "reset")))
+  (romacs-game-input--leave))
 
 (defun romacs-game-input--watch-selection ()
   ;; A deleted window cannot run its old buffer's local hooks.
@@ -111,8 +119,14 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
 (defun romacs-game-input--pointer (surface kind u v data _modifiers)
   (when (and romacs-game--surface (eql surface romacs-game--surface))
     (when (and u v (memq kind '(move down up wheel)))
+      (setq romacs-game-input--edge
+            (when (or (< u 0.05) (> u 0.95) (< v 0.05) (> v 0.95))
+              (romacs-game-input--watch-selection)
+              `((type . "motion") (u . ,(max 0.05 (min 0.95 u)))
+                (v . ,(max 0.05 (min 0.95 v))))))
       (romacs-game--send `((type . "motion") (u . ,u) (v . ,v))))
     (pcase kind
+      ('leave (romacs-game-input--leave))
       ((or 'down 'up)
        (when (eq kind 'down) (romacs-game-input--watch-selection))
        (romacs-game--send `((type . "button") (button . ,data)

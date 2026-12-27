@@ -133,6 +133,19 @@
     (romacs-game-input-tests--keys '("KeyF" t nil (control)))
     (should (equal (romacs-game-input-tests--edges) '(("ArrowRight" t))))))
 
+(ert-deftest romacs-game-input-edge-scroll-stops-on-leave-or-focus-loss ()
+  (romacs-game-input-tests--with-game 'hoi4
+    (funcall romacs-surface-pointer-function 42 'move 0.999 0.4 nil nil)
+    (funcall romacs-surface-pointer-function 99 'leave nil nil nil nil)
+    (should (= (length romacs-game-input-tests--sent) 1))
+    (funcall romacs-surface-pointer-function 42 'leave nil nil nil nil)
+    (should (equal (car romacs-game-input-tests--sent)
+                   '((type . "motion") (u . 0.95) (v . 0.4))))
+    (funcall romacs-surface-pointer-function 42 'move 0.0 0.999 nil nil)
+    (romacs-game-input-tests--keys '(reset nil nil nil))
+    (should (equal (car romacs-game-input-tests--sent)
+                   '((type . "motion") (u . 0.05) (v . 0.95))))))
+
 (ert-deftest romacs-game-input-surface-pointer ()
   (romacs-game-input-tests--with-game nil
     (dolist (event '((99 move 0.3 0.5 nil nil) (99 down 0.1 0.1 1 nil)
