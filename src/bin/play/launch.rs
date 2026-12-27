@@ -306,6 +306,33 @@ mod tests {
     }
 
     #[test]
+    fn library_launches_pass_only_the_selected_games_arguments() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let data = root.join("data");
+        install(root, 814380, "Sekiro", "sekiro.exe")?;
+        let (wolf, _wolf_lock) =
+            arguments(root, &data, &["--appid", "814380", "--exe", "sekiro.exe"])?;
+        assert_eq!(wolf.get_args().len(), 2);
+        assert!(Path::new(wolf.get_args().nth(1).unwrap()).ends_with("Sekiro/sekiro.exe"));
+        let (map, _map_lock) = arguments(
+            root,
+            &data,
+            &[
+                "--appid",
+                "394360",
+                "--exe",
+                "hoi4.exe",
+                "--",
+                "-gdpr-compliant",
+            ],
+        )?;
+        assert_eq!(map.get_args().len(), 3);
+        assert_eq!(map.get_args().last(), Some(OsStr::new("-gdpr-compliant")));
+        Ok(())
+    }
+
+    #[test]
     fn explicit_hoi4_does_not_inherit_the_legacy_defaults() -> Result<()> {
         let dir = fixture()?;
         let root = dir.path();

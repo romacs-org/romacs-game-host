@@ -181,6 +181,8 @@
 (ert-deftest romacs-steam-built-in-launches ()
   (skip-unless (eq system-type 'gnu/linux))
   (require 'romacs-game-session)
+  (dolist (entry romacs-steam-game-profiles)
+    (when (cadr entry) (should (romacs-game-key-remaps (cadr entry)))))
   (cl-letf (((symbol-function 'romacs-game-start) #'list))
     (should (equal (romacs-steam--start-buffer '(:id 814380 :name "Wolf" :installed t) nil)
                    '("Wolf" sekiro ("--appid" "814380" "--exe" "sekiro.exe"))))

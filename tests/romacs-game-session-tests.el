@@ -152,6 +152,9 @@ echo eof >>\"$dir/input\"\n")
         (romacs-game--send '((type . "key") (code . "ArrowUp") (pressed . :false))))
       ;; The same game again is shown, not started.
       (should (eq buffer (romacs-game-start "HOI4" 'hoi4 '("--appid" "394360"))))
+      (should (eq buffer (romacs-game-start "Map" 'hoi4
+                                            '("--root" "/games" "--appid" "394360"
+                                              "--exe" "hoi4.exe" "--" "-debug"))))
       (should (eq process (romacs-game-session-tests--process buffer)))
       (setq romacs-game-session-tests--log nil)
       (with-current-buffer buffer (romacs-game-quit))

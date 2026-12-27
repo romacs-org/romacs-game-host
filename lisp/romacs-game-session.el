@@ -56,7 +56,7 @@ Romacs scales the picture to the window."
 (defvar-local romacs-game-session--stream nil "The frame stream, or nil.")
 (defvar-local romacs-game-session--process nil "The host process.")
 (defvar-local romacs-game-session--name nil "The game's name.")
-(defvar-local romacs-game-session--args nil "The host arguments the game was started with.")
+(defvar-local romacs-game-session--identity nil "Steam App ID or local program and arguments.")
 (defvar-local romacs-game-session--size nil "The surface's (WIDTH HEIGHT) in pixels.")
 (defvar-local romacs-game-session--status 'starting "`starting', `running' or `ended'.")
 (defvar-local romacs-game-session--failure nil "What went wrong, or nil.")
@@ -410,13 +410,19 @@ Killing the buffer or changing its mode quits the game.
   (romacs-surface-view-toggle-fullscreen)
   (romacs-game-session--fit))
 
-(defun romacs-game-session--running (name args)
-  "The buffer where game NAME runs with ARGS, or nil."
+(defun romacs-game-session--identity (name args)
+  "Steam games share a prefix per App ID, even after launch options change."
+  (let ((target (if (equal (car args) "--root") (cddr args) args)))
+    (if (and (equal (car target) "--appid") (cadr target))
+        (cadr target)
+      (cons name args))))
+
+(defun romacs-game-session--running (identity)
+  "The live game buffer for IDENTITY, or nil."
   (seq-find (lambda (buffer)
               (with-current-buffer buffer
                 (and (romacs-game-session--live-p)
-                     (equal name romacs-game-session--name)
-                     (equal args romacs-game-session--args))))
+                     (equal identity romacs-game-session--identity))))
             (romacs-game-session--buffers)))
 
 (defun romacs-game-session--new-buffer (name)
@@ -433,7 +439,7 @@ Killing the buffer or changing its mode quits the game.
   "Run game NAME in the current buffer with PROFILE, ARGS and host PROGRAM."
   (romacs-game-mode)
   (setq romacs-game-session--name name
-        romacs-game-session--args args)
+        romacs-game-session--identity (romacs-game-session--identity name args))
   (romacs-game-session--draw)
   (condition-case err
       (progn
@@ -448,10 +454,10 @@ Killing the buffer or changing its mode quits the game.
   "Play the game called NAME in a buffer and return the buffer.
 PROFILE is a symbol in `romacs-game-key-profiles', or nil for none.
 ARGS are romacs-game-play arguments, a list of strings starting with
---appid, --root or --.  A game already running with the same NAME and
-ARGS is shown, not started again."
+--appid, --root or --.  Reuse an existing game with the same Steam App
+ID, or the same NAME and ARGS for local programs."
   (romacs-game-session--check name profile args)
-  (let ((running (romacs-game-session--running name args)))
+  (let ((running (romacs-game-session--running (romacs-game-session--identity name args))))
     (unless (or running (display-graphic-p))
       (user-error "Games need a graphical Romacs frame"))
     (let ((program (unless running (romacs-game-session--find-program)))
