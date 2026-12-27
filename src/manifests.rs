@@ -106,7 +106,13 @@ fn fully_installed(id: u32, fields: &Fields) -> io::Result<bool> {
 
 /// Find a game or tool only when its manifest and canonical file agree.
 /// Both names must be single path components supplied by the caller.
-pub fn installed_executable(root: &Path, id: u32, dir: &str, file: &str) -> Option<PathBuf> {
+pub fn installed_executable(
+    root: &Path,
+    id: u32,
+    dir: &str,
+    file: &str,
+    usable: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     if [dir, file]
         .iter()
         .any(|name| Path::new(name).file_name() != Some(name.as_ref()))
@@ -125,7 +131,7 @@ pub fn installed_executable(root: &Path, id: u32, dir: &str, file: &str) -> Opti
                 return None;
             }
             let path = apps.join("common").join(dir).join(file);
-            (path.canonicalize().ok()? == path && path.is_file()).then_some(path)
+            (path.canonicalize().ok()? == path && path.is_file() && usable(&path)).then_some(path)
         })
 }
 

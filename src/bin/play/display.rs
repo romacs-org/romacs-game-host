@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ pub(super) struct Display {
     number: u16,
     authority: NamedTempFile,
     cookie: [u8; 16],
+    heartbeat: SyncSender<()>,
 }
 
 struct Server {
@@ -41,12 +43,14 @@ impl Display {
         random.read_exact(&mut cookie)?;
         let authority = write_authority(dir, number, &cookie)?;
         let xwayland = start_xwayland(dir, number, listener, authority.path(), width, height)?;
+        let heartbeat = watch_xwayland(&xwayland.child)?;
         let mut display = Self {
             xwayland,
             weston,
             number,
             authority,
             cookie,
+            heartbeat,
         };
         display.check()?;
         Ok(display)
@@ -56,7 +60,12 @@ impl Display {
         command
             .env("DISPLAY", format!(":{}", self.number))
             .env("XAUTHORITY", self.authority.path())
-            .env_remove("WAYLAND_DISPLAY")
+            // An unset name makes libwayland try the desktop's wayland-0.
+            .env(
+                "WAYLAND_DISPLAY",
+                self.authority.path().with_extension("absent"),
+            )
+            .env("XDG_SESSION_TYPE", "x11")
             .env_remove("WAYLAND_SOCKET");
     }
 
@@ -81,9 +90,32 @@ impl Display {
     }
 
     pub(super) fn check(&mut self) -> Result<()> {
+        let _ = self.heartbeat.try_send(());
         self.weston.check()?;
         self.xwayland.check()
     }
+}
+
+// x11rb waits inside synchronous replies, even during the first handshake.
+// A stopped server must not hold the game prefix indefinitely. The pidfd
+// continues to refer only to this private child, including during teardown.
+fn watch_xwayland(child: &Child) -> Result<SyncSender<()>> {
+    use rustix::process::{PidfdFlags, pidfd_open, pidfd_send_signal};
+    let fd = pidfd_open(Pid::from_child(child), PidfdFlags::empty())?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(4)) {
+                Ok(()) => (),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = pidfd_send_signal(fd, Signal::KILL);
+                    return;
+                }
+            }
+        }
+    });
+    Ok(tx)
 }
 
 fn address(number: u16) -> std::io::Result<SocketAddr> {
@@ -280,6 +312,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires headless GL Weston and Xwayland"]
+    fn stalled_handshake_expires() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()?;
+        let display = Display::start(dir.path(), 1280, 720)?;
+        kill_process(Pid::from_child(&display.xwayland.child), Signal::STOP)?;
+        let start = Instant::now();
+        assert!(display.connect().is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires headless GL Weston, Xwayland and xrandr"]
     fn private_display() -> Result<()> {
         let dir = tempfile::Builder::new()
@@ -299,6 +345,13 @@ mod tests {
 
         let mut client = Command::new("xrandr");
         display.configure(&mut client);
+        let wayland = client
+            .get_envs()
+            .find(|(k, _)| *k == "WAYLAND_DISPLAY")
+            .unwrap()
+            .1
+            .unwrap();
+        assert!(Path::new(wayland).is_absolute() && !Path::new(wayland).exists());
         assert!(client.output()?.status.success());
         assert!(
             !client

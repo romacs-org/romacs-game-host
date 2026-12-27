@@ -3,7 +3,7 @@ use romacs_game_host::{manifests, steam_root};
 use std::env;
 use std::fs::{self, File};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -36,15 +36,14 @@ fn prepare(root: &Path, data: &Path) -> Result<(Command, File)> {
         root.display()
     );
     let root = root.canonicalize()?;
-    let game = manifests::installed_executable(&root, HOI4, "Hearts of Iron IV", "hoi4.exe")
-        .context("Missing installed Hearts of Iron IV (394360) with hoi4.exe")?;
-    let proton = manifests::installed_executable(&root, PROTON, "Proton - Experimental", "proton")
-        .context("Missing installed Proton - Experimental (1493710) with proton")?;
-    ensure!(
-        proton.metadata()?.permissions().mode() & 0o111 != 0,
-        "Proton is not executable at {}",
-        proton.display()
-    );
+    let game =
+        manifests::installed_executable(&root, HOI4, "Hearts of Iron IV", "hoi4.exe", |_| true)
+            .context("Missing installed Hearts of Iron IV (394360) with hoi4.exe")?;
+    let proton =
+        manifests::installed_executable(&root, PROTON, "Proton - Experimental", "proton", |path| {
+            rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+        })
+        .context("Missing installed Proton - Experimental (1493710) with executable proton")?;
     let (prefix, lock) = lock_prefix(data)?;
     Ok((command(&root, &game, &proton, &prefix), lock))
 }
@@ -165,6 +164,19 @@ mod tests {
             format!(r#"LibraryFolders {{ 1 {{ path "{}" }} }}"#, other.display()),
         )?;
         Ok(dir)
+    }
+
+    #[test]
+    fn skips_non_executable_proton_in_an_earlier_library() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let other = root.join("games $drive");
+        install(&other, PROTON, "Proton - Experimental", "proton")?;
+        let binary = "steamapps/common/Proton - Experimental/proton";
+        fs::set_permissions(other.join(binary), fs::Permissions::from_mode(0o600))?;
+        let (cmd, _lock) = prepare(root, &root.join("data"))?;
+        assert_eq!(cmd.get_program(), root.canonicalize()?.join(binary));
+        Ok(())
     }
 
     #[test]
