@@ -10,7 +10,7 @@ use control::{Options, Target};
 use display::Display;
 use serde_json::{Value, json};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -71,6 +71,27 @@ fn frames(
     Ok(())
 }
 
+// Keep verbose game logs off the editor's event loop and out of the frame stream.
+fn diagnostic_tail(mut input: impl Read) -> String {
+    let mut tail = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        match input.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&chunk[..n]);
+                tail.drain(..tail.len().saturating_sub(2048));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&tail);
+    let mut lines: Vec<_> = text.trim().lines().rev().take(5).collect();
+    lines.reverse();
+    lines.join("\n")
+}
+
 fn supervise(
     mut game: Child,
     display: &mut Display,
@@ -79,9 +100,23 @@ fn supervise(
     painter: thread::JoinHandle<Result<()>>,
     stop: &AtomicBool,
 ) -> Result<()> {
+    let stderr = game
+        .stderr
+        .take()
+        .context("Missing game diagnostics pipe")?;
+    let (tx, diagnostics) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(diagnostic_tail(stderr));
+    });
     while !stop.load(Ordering::Relaxed) {
         if let Some(status) = game.try_wait()? {
             if !status.success() {
+                // A descendant can keep the write end open after the game exits.
+                if let Ok(tail) = diagnostics.recv_timeout(Duration::from_millis(100))
+                    && !tail.is_empty()
+                {
+                    let _ = writeln!(io::stderr(), "{tail}");
+                }
                 match status.code() {
                     Some(code) => bail!("Exited with status {code}"),
                     None => bail!("Game stopped by {status}"),
@@ -167,12 +202,22 @@ fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
     let game = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .context("Starting game")?;
     let shutdown = stop.clone();
     let painter = thread::spawn(move || frames(surface, capture, width, height, shutdown));
     supervise(game, &mut display, screen, rx, painter, &stop)
+}
+
+#[test]
+fn game_diagnostics_keep_only_the_final_bytes_and_lines() {
+    assert_eq!(diagnostic_tail(&b"0\n1\n2\n3\n4\n5\n"[..]), "1\n2\n3\n4\n5");
+    let mut bytes = vec![b'x'; 200_000];
+    bytes.extend_from_slice(b"\xffend");
+    let tail = diagnostic_tail(bytes.as_slice());
+    assert_eq!(tail.chars().count(), 2048);
+    assert!(tail.ends_with("\u{fffd}end"));
 }
 
 fn run() -> Result<()> {
