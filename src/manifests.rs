@@ -13,7 +13,11 @@ pub struct Installed {
 /// An inaccessible library or malformed file does not prevent other results.
 pub fn read(root: &Path, warnings: &mut Vec<String>) -> BTreeMap<u32, Installed> {
     let mut games = BTreeMap::<u32, Installed>::new();
-    for dir in library_dirs(root, warnings) {
+    let dirs: BTreeSet<_> = library_dirs(root, warnings)
+        .into_iter()
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .collect();
+    for dir in dirs {
         let Some(entries) = checked(fs::read_dir(&dir), &dir, warnings) else {
             continue;
         };
@@ -44,10 +48,10 @@ fn checked<T>(result: io::Result<T>, path: &Path, warnings: &mut Vec<String>) ->
         .ok()
 }
 
-fn library_dirs(root: &Path, warnings: &mut Vec<String>) -> BTreeSet<PathBuf> {
+fn library_dirs(root: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
     let primary = root.join("steamapps");
     let folders = primary.join("libraryfolders.vdf");
-    let mut dirs = BTreeSet::from([primary.canonicalize().unwrap_or(primary)]);
+    let mut dirs = vec![primary];
     let entries = match load(&folders, "libraryfolders") {
         Ok(entries) => entries,
         Err(e) => {
@@ -66,8 +70,7 @@ fn library_dirs(root: &Path, warnings: &mut Vec<String>) -> BTreeSet<PathBuf> {
             Value::Object(fields) => Path::new(text(fields, "path").unwrap_or_default()),
         };
         if path.is_absolute() {
-            let apps = path.join("steamapps");
-            dirs.insert(apps.canonicalize().unwrap_or(apps));
+            dirs.push(path.join("steamapps"));
         } else {
             warnings.push(format!(
                 "{}: invalid library path at {key}",
@@ -113,26 +116,53 @@ pub fn installed_executable(
     file: &str,
     usable: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    if [dir, file]
-        .iter()
-        .any(|name| Path::new(name).file_name() != Some(name.as_ref()))
-    {
+    if Path::new(file).file_name()? != file {
         return None;
     }
-    library_dirs(root, &mut Vec::new())
-        .into_iter()
-        .find_map(|apps| {
-            let manifest = apps.join(format!("appmanifest_{id}.acf"));
-            if manifest.canonicalize().ok()? != manifest {
-                return None;
-            }
-            let fields = load(&manifest, "appstate").ok()?;
-            if !fully_installed(id, &fields).ok()? || text(&fields, "installdir")? != dir {
-                return None;
-            }
-            let path = apps.join("common").join(dir).join(file);
-            (path.canonicalize().ok()? == path && path.is_file() && usable(&path)).then_some(path)
-        })
+    installed_dir(root, id, Some(dir), Path::new(file), usable).map(|path| path.join(file))
+}
+
+fn valid_component(name: &[u8]) -> bool {
+    !matches!(name, b"" | b"." | b"..")
+        && !name.iter().any(|c| matches!(c, b'/' | b'\\' | b':' | 0))
+}
+
+/// Find the manifest's install directory containing a regular, unredirected
+/// relative file. An optional directory constraint pins a known installation.
+pub fn installed_dir(
+    root: &Path,
+    id: u32,
+    expected: Option<&str>,
+    file: &Path,
+    usable: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let relative = file.as_os_str().as_encoded_bytes();
+    if !relative.split(|c| *c == b'/').all(valid_component) {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let primary = root.join("steamapps");
+    if primary.is_symlink() || primary.join("libraryfolders.vdf").is_symlink() {
+        return None;
+    }
+    let dirs: BTreeSet<_> = library_dirs(&root, &mut Vec::new()).into_iter().collect();
+    dirs.into_iter().find_map(|apps| {
+        let manifest = apps.join(format!("appmanifest_{id}.acf"));
+        if manifest.canonicalize().ok()? != manifest {
+            return None;
+        }
+        let fields = load(&manifest, "appstate").ok()?;
+        let dir = text(&fields, "installdir")?;
+        if !fully_installed(id, &fields).ok()?
+            || !valid_component(dir.as_bytes())
+            || expected.is_some_and(|name| name != dir)
+        {
+            return None;
+        }
+        let install = apps.join("common").join(dir);
+        let path = install.join(file);
+        (path.canonicalize().ok()? == path && path.is_file() && usable(&path)).then_some(install)
+    })
 }
 
 fn installed(id: u32, fields: &Fields) -> io::Result<Option<Installed>> {

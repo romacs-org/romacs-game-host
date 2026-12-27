@@ -6,9 +6,20 @@ use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 
 pub(super) enum Target {
-    Hoi4(Option<PathBuf>),
+    Steam(Option<PathBuf>, Game),
     Local(Vec<OsString>),
 }
+
+pub(super) enum Game {
+    Hoi4,
+    Explicit {
+        appid: u32,
+        exe: PathBuf,
+        args: Vec<OsString>,
+    },
+}
+
+pub(super) const USAGE: &str = "[--width W --height H] ([--root DIR] --appid ID --exe RELATIVE [-- ARGS...] | [--root DIR] --appid 394360 | -- PROGRAM [ARGS...])";
 
 pub(super) struct Options {
     pub width: u16,
@@ -16,13 +27,40 @@ pub(super) struct Options {
     pub target: Target,
 }
 
+fn game(id: OsString, mut args: std::vec::IntoIter<OsString>) -> Result<Game> {
+    if id == "394360" && args.len() == 0 {
+        return Ok(Game::Hoi4);
+    }
+    let appid = id
+        .to_str()
+        .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|id| *id != 0)
+        .context("Expected a positive Steam appid")?;
+    ensure!(
+        args.next().is_some_and(|s| s == "--exe"),
+        "Expected --exe RELATIVE"
+    );
+    let exe = args
+        .next()
+        .filter(|s| !s.is_empty() && s != "--")
+        .context("Missing executable after --exe")?;
+    ensure!(
+        args.next().is_none_or(|s| s == "--"),
+        "Expected -- before game arguments"
+    );
+    Ok(Game::Explicit {
+        appid,
+        exe: exe.into(),
+        args: args.collect(),
+    })
+}
+
 pub(super) fn parse(args: Vec<OsString>) -> Result<Options> {
     let (mut width, mut height, mut root) = (1280, 720, None);
     let mut args = args.into_iter();
     let target = loop {
-        let flag = args
-            .next()
-            .context("Specify --appid 394360 or -- PROGRAM [ARGS...]")?;
+        let flag = args.next().context(USAGE)?;
         let value = args
             .next()
             .filter(|v| !v.is_empty())
@@ -37,11 +75,11 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<Options> {
             Some("--width") => width = size()?,
             Some("--height") => height = size()?,
             Some("--root") => root = Some(PathBuf::from(value)),
-            Some("--appid") if value == "394360" && args.len() == 0 => break Target::Hoi4(root),
+            Some("--appid") => break Target::Steam(root, game(value, args)?),
             Some("--") if root.is_none() => {
                 break Target::Local(std::iter::once(value).chain(args).collect());
             }
-            _ => bail!("Expected [--root DIR] --appid 394360 or -- PROGRAM [ARGS...]"),
+            _ => bail!("Expected {USAGE}"),
         }
     };
     ensure!(
@@ -100,6 +138,24 @@ mod tests {
             panic!()
         };
         assert_eq!(argv, ["a b", ";", "--width", "$HOME"]);
+    }
+
+    #[test]
+    fn installed_game_requires_an_id_executable_and_explicit_argument_boundary() {
+        assert!(options(&["--appid", "42", "--exe", "bin/game.exe"]).is_ok());
+        assert!(options(&["--appid", "394360"]).is_ok());
+        for id in ["0", "-1", "+1", " 42", "1.0", "4294967296", ""] {
+            assert!(options(&["--appid", id, "--exe", "game.exe"]).is_err());
+        }
+        for args in [
+            &["--appid", "42", "--exe"][..],
+            &["--appid", "42", "--exe", ""],
+            &["--appid", "42", "--exe", "game.exe", "extra"],
+            &["--appid", "42", "--exe", "game.exe", "--width", "900"],
+            &["--appid", "394360", "--", "extra"],
+        ] {
+            assert!(options(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

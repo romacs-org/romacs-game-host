@@ -1,6 +1,8 @@
+use crate::control::Game;
 use anyhow::{Context, Result, ensure};
 use romacs_game_host::{manifests, steam_root};
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
@@ -12,8 +14,19 @@ use std::time::{Duration, Instant};
 const HOI4: u32 = 394360;
 const PROTON: u32 = 1493710;
 
+struct InstalledGame {
+    appid: u32,
+    install: PathBuf,
+    exe: PathBuf,
+    args: Vec<OsString>,
+}
+
 /// Keep the returned directory lock open until the host has stopped the game.
-pub(super) fn hoi4(root: Option<PathBuf>, stop: &AtomicBool) -> Result<(Command, File)> {
+pub(super) fn steam(
+    root: Option<PathBuf>,
+    game: Game,
+    stop: &AtomicBool,
+) -> Result<(Command, File)> {
     let root = match root {
         Some(path) => path,
         None => steam_root().map_err(anyhow::Error::msg)?,
@@ -27,44 +40,69 @@ pub(super) fn hoi4(root: Option<PathBuf>, stop: &AtomicBool) -> Result<(Command,
                 .filter(|path| path.is_absolute())
                 .map(|home| home.join(".local/share"))
         })
-        .context("Set XDG_DATA_HOME or HOME to an absolute path for the HOI4 prefix")?;
-    prepare(&root, &data, stop)
+        .context("Set XDG_DATA_HOME or HOME to an absolute path for the game prefix")?;
+    prepare(&root, &data, game, stop)
 }
 
-fn prepare(root: &Path, data: &Path, stop: &AtomicBool) -> Result<(Command, File)> {
+fn resolve(root: &Path, game: Game) -> Result<InstalledGame> {
+    let (appid, expected, exe, args) = match game {
+        Game::Hoi4 => (
+            HOI4,
+            Some("Hearts of Iron IV"),
+            PathBuf::from("hoi4.exe"),
+            vec![OsString::from("-gdpr-compliant")],
+        ),
+        Game::Explicit { appid, exe, args } => (appid, None, exe, args),
+    };
+    let install =
+        manifests::installed_dir(root, appid, expected, &exe, |_| true).with_context(|| {
+            format!(
+                "Missing installed {} ({appid}) with {}",
+                expected.unwrap_or("game"),
+                exe.display()
+            )
+        })?;
+    Ok(InstalledGame {
+        appid,
+        exe: install.join(exe),
+        install,
+        args,
+    })
+}
+
+fn prepare(root: &Path, data: &Path, game: Game, stop: &AtomicBool) -> Result<(Command, File)> {
     ensure!(
         root.join("steamapps").is_dir() && !root.as_os_str().is_empty(),
         "Missing Steam library at {}",
         root.display()
     );
     let root = root.canonicalize()?;
-    let game =
-        manifests::installed_executable(&root, HOI4, "Hearts of Iron IV", "hoi4.exe", |_| true)
-            .context("Missing installed Hearts of Iron IV (394360) with hoi4.exe")?;
+    let game = resolve(&root, game)?;
     let proton =
         manifests::installed_executable(&root, PROTON, "Proton - Experimental", "proton", |path| {
             rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
         })
         .context("Missing installed Proton - Experimental (1493710) with executable proton")?;
-    let (prefix, lock) = lock_prefix(data, stop)?;
+    let (prefix, lock) = lock_prefix(data, game.appid, stop)?;
     Ok((command(&root, &game, &proton, &prefix), lock))
 }
 
-fn command(root: &Path, game: &Path, proton: &Path, prefix: &Path) -> Command {
+fn command(root: &Path, game: &InstalledGame, proton: &Path, prefix: &Path) -> Command {
     let mut command = Command::new(proton);
-    let install = game
+    let working_dir = game
+        .exe
         .parent()
         .expect("verified game in Steam common directory");
     command
-        .current_dir(install)
+        .current_dir(working_dir)
         .arg("run")
-        .arg(game)
-        .arg("-gdpr-compliant")
+        .arg(&game.exe)
+        .args(&game.args)
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", root)
-        .env("STEAM_COMPAT_INSTALL_PATH", install)
+        .env("STEAM_COMPAT_INSTALL_PATH", &game.install)
         .env("STEAM_COMPAT_DATA_PATH", prefix)
-        .env("SteamAppId", HOI4.to_string())
-        .env("SteamGameId", HOI4.to_string())
+        .env("SteamAppId", game.appid.to_string())
+        .env("SteamGameId", game.appid.to_string())
         .env("LANG", "en_US.UTF-8")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WINEPREFIX")
@@ -105,14 +143,14 @@ fn wait_for_prefix(lock: &File, stop: &AtomicBool, deadline: Instant) -> Result<
     }
 }
 
-fn lock_prefix(data: &Path, stop: &AtomicBool) -> Result<(PathBuf, File)> {
+fn lock_prefix(data: &Path, appid: u32, stop: &AtomicBool) -> Result<(PathBuf, File)> {
     fs::create_dir_all(data)?;
     let base = private_dir(&data.canonicalize()?, "romacs-game")?;
-    let prefix = private_dir(&base, &HOI4.to_string())?;
+    let prefix = private_dir(&base, &appid.to_string())?;
     let lock = File::open(&prefix)?;
     wait_for_prefix(&lock, stop, Instant::now() + Duration::from_secs(5)).with_context(|| {
         format!(
-            "Cannot lock HOI4 prefix {} (already running?)",
+            "Cannot lock game prefix {} (already running?)",
             prefix.display()
         )
     })?;
@@ -142,7 +180,7 @@ fn prepare_user_folders(prefix: &Path) -> Result<()> {
     if legacy.is_symlink() {
         ensure!(
             legacy.canonicalize()? == user.join("Documents"),
-            "My Documents links outside the HOI4 prefix's Documents directory"
+            "My Documents links outside the game prefix's Documents directory"
         );
     }
     Ok(())
@@ -151,13 +189,24 @@ fn prepare_user_folders(prefix: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::{Target, parse};
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use tempfile::{TempDir, tempdir};
 
     fn prepare(root: &Path, data: &Path) -> Result<(Command, File)> {
-        super::prepare(root, data, &AtomicBool::new(false))
+        arguments(root, data, &["--appid", "394360"])
+    }
+
+    fn arguments(root: &Path, data: &Path, args: &[&str]) -> Result<(Command, File)> {
+        let mut argv = vec![OsString::from("--root"), root.into()];
+        argv.extend(args.iter().map(OsString::from));
+        let Target::Steam(Some(dir), game) = parse(argv)?.target else {
+            panic!("expected a Steam target with an explicit root")
+        };
+        assert_eq!(dir, root);
+        super::prepare(&dir, data, game, &AtomicBool::new(false))
     }
 
     fn install(root: &Path, id: u32, dir: &str, file: &str) -> Result<()> {
@@ -184,6 +233,170 @@ mod tests {
             format!(r#"LibraryFolders {{ 1 {{ path "{}" }} }}"#, other.display()),
         )?;
         Ok(dir)
+    }
+
+    fn third_title(root: &Path) -> Result<PathBuf> {
+        let apps = root.join("games $drive/steamapps");
+        let install = apps.join("common/Another Game");
+        fs::create_dir_all(install.join("bin"))?;
+        fs::write(install.join("bin/play me.exe"), [])?;
+        fs::write(
+            apps.join("appmanifest_42.acf"),
+            r#"AppState { appid 42 StateFlags 6 installdir "Another Game" }"#,
+        )?;
+        Ok(install)
+    }
+
+    #[test]
+    fn nested_executable_from_nameless_manifest_gets_literal_argv_and_steam_paths() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path().canonicalize()?;
+        let install = third_title(&root)?;
+        let args = ["a b", ";", "$HOME", "$(echo x)", "", "--width", "--"];
+        let mut argv = vec!["--appid", "42", "--exe", "bin/play me.exe", "--"];
+        argv.extend(args);
+        let (cmd, _lock) = arguments(&root, &root.join("data"), &argv)?;
+        assert_eq!(
+            cmd.get_program(),
+            root.join("steamapps/common/Proton - Experimental/proton")
+        );
+        assert_eq!(cmd.get_current_dir(), Some(install.join("bin").as_path()));
+        let mut actual = cmd.get_args();
+        assert_eq!(actual.next(), Some(OsStr::new("run")));
+        assert_eq!(
+            actual.next(),
+            Some(install.join("bin/play me.exe").as_os_str())
+        );
+        assert!(actual.eq(args));
+        let env: BTreeMap<_, _> = cmd.get_envs().collect();
+        for (key, value) in [
+            ("STEAM_COMPAT_DATA_PATH", root.join("data/romacs-game/42")),
+            ("STEAM_COMPAT_CLIENT_INSTALL_PATH", root),
+            ("STEAM_COMPAT_INSTALL_PATH", install),
+            ("SteamAppId", "42".into()),
+            ("SteamGameId", "42".into()),
+        ] {
+            assert_eq!(env[OsStr::new(key)], Some(value.as_os_str()), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn different_apps_hold_independent_prefix_locks() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let data = root.join("data");
+        third_title(root)?;
+        let (_, _legacy) = prepare(root, &data)?;
+        let (cmd, _other) = arguments(root, &data, &["--appid", "42", "--exe", "bin/play me.exe"])?;
+        assert_eq!(cmd.get_args().len(), 2);
+        for id in ["394360", "42"] {
+            let prefix = data.join("romacs-game").join(id);
+            assert!(
+                prefix
+                    .join("pfx/drive_c/users/steamuser/Documents")
+                    .is_dir()
+            );
+            assert!(matches!(
+                File::open(prefix)?.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_hoi4_does_not_inherit_the_legacy_defaults() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let data = root.join("data");
+        fs::remove_dir_all(root.join("games $drive/steamapps/common/Hearts of Iron IV"))?;
+        install(root, HOI4, "Alternate", "hoi4.exe")?;
+        assert!(prepare(root, &data).is_err());
+        assert!(!data.exists());
+        let (cmd, _lock) = arguments(root, &data, &["--appid", "394360", "--exe", "hoi4.exe"])?;
+        assert_eq!(cmd.get_args().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_bad_relative_paths_and_links_before_creating_data() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let data = root.join("data");
+        let install = third_title(root)?;
+        let exe = install.join("bin/play me.exe");
+        symlink(&exe, install.join("link.exe"))?;
+        symlink("bin", install.join("alias"))?;
+        for file in [
+            exe.to_str().unwrap(),
+            "../Hearts of Iron IV/hoi4.exe",
+            "bin/../bin/play me.exe",
+            "bin/./play me.exe",
+            "./bin/play me.exe",
+            "bin//play me.exe",
+            "bin/play me.exe/",
+            "bin",
+            "missing.exe",
+            "link.exe",
+            "alias/play me.exe",
+        ] {
+            assert!(
+                arguments(root, &data, &["--appid", "42", "--exe", file]).is_err(),
+                "{file}"
+            );
+        }
+        assert!(!data.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn redirected_library_evidence_cannot_select_an_installation() -> Result<()> {
+        for component in ["games $drive/steamapps", "steamapps/libraryfolders.vdf"] {
+            let dir = fixture()?;
+            let root = dir.path();
+            third_title(root)?;
+            let data = root.join("data");
+            let path = root.join(component);
+            fs::rename(&path, root.join("redirect"))?;
+            symlink(root.join("redirect"), &path)?;
+            assert!(
+                arguments(root, &data, &["--appid", "42", "--exe", "bin/play me.exe"]).is_err(),
+                "{component}"
+            );
+            assert!(!data.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_or_redirected_manifest_cannot_select_an_installation() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let data = root.join("data");
+        let install = third_title(root)?;
+        let manifest = root.join("games $drive/steamapps/appmanifest_42.acf");
+        let launch = || arguments(root, &data, &["--appid", "42", "--exe", "bin/play me.exe"]);
+        fs::rename(&manifest, root.join("copy"))?;
+        symlink(root.join("copy"), &manifest)?;
+        assert!(launch().is_err());
+        fs::remove_file(&manifest)?;
+        symlink(&install, install.with_file_name("alias"))?;
+        for (id, flags, name) in [
+            (43, 4, "Another Game"),
+            (42, 2, "Another Game"),
+            (42, 4, "alias"),
+            (42, 4, "../common/Another Game"),
+            (42, 4, install.to_str().unwrap()),
+        ] {
+            fs::write(
+                &manifest,
+                format!(r#"AppState {{ appid {id} StateFlags {flags} installdir "{name}" }}"#),
+            )?;
+            assert!(launch().is_err(), "{name}");
+        }
+        assert!(!data.exists());
+        Ok(())
     }
 
     #[test]

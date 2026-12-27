@@ -238,8 +238,8 @@ fn run() -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let rx = controls(&stop)?;
     let (command, _prefix_lock) = match target {
-        Target::Hoi4(root) => {
-            let (command, lock) = match launch::hoi4(root, &stop) {
+        Target::Steam(root, game) => {
+            let (command, lock) = match launch::steam(root, game, &stop) {
                 Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
                 result => result?,
             };
@@ -259,9 +259,7 @@ fn run() -> Result<()> {
 
 fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|s| s == "--help") {
-        println!(
-            "Usage: romacs-game-play [--width W --height H] ([--root DIR] --appid 394360 | -- PROGRAM [ARGS...])"
-        );
+        println!("Usage: romacs-game-play {}", control::USAGE);
         return ExitCode::SUCCESS;
     }
     match run() {
