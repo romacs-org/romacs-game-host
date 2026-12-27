@@ -13,7 +13,7 @@
 (defvar romacs--surface-capture)
 (defvar romacs--surface-capture-owner)
 (defvar-local romacs-game-input--capture nil
-  "Capture request record acknowledged by the display, or nil.")
+  "Acknowledged capture until the display delivers its release event.")
 
 (defvar-local romacs-game-input--edits nil
   "Buffer overrides by physical source.  A nil target disables a remap.")
@@ -126,7 +126,6 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
 (defun romacs-game-input--release ()
   (when (romacs-game-input--mouse-owner)
     (romacs-surface-release-pointer))
-  (setq romacs-game-input--capture nil)
   (when romacs-game-input--watch
     (remove-hook 'window-state-change-functions romacs-game-input--watch)
     (setq romacs-game-input--watch nil))
@@ -181,9 +180,8 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
   ;; Each request has its own cons, even when recapturing the same surface.
   (cond
    ((eq state 'active)
-    (when (and romacs--surface-capture-owner
-               (eq romacs--surface-capture-owner (romacs-game-input--mouse-owner)))
-      (setq romacs-game-input--capture romacs--surface-capture-owner)
+    (setq romacs-game-input--capture romacs--surface-capture-owner)
+    (when (romacs-game-input--capturing-p)
       (message "Mouse captured.  C-g releases it")))
    ((eq state 'released)
     (when (eq romacs--surface-capture-owner romacs-game-input--capture)
@@ -209,7 +207,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
 
 (defun romacs-game-input--pointer (surface kind u v data _modifiers)
   (when (and romacs-game--surface (eql surface romacs-game--surface))
-    (when (and u v (not (romacs-game-input--mouse-owner)) (memq kind '(move down up wheel)))
+    (when (and u v (not romacs-game-input--capture) (memq kind '(move down up wheel)))
       (setq romacs-game-input--edge
             (when (or (< u 0.05) (> u 0.95) (< v 0.05) (> v 0.95))
               (romacs-game-input--watch-selection)
@@ -226,7 +224,9 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
        (when (or (and u v) (romacs-game-input--capturing-p))
          (romacs-game-input--switch data t data)))
       ('up (romacs-game-input--switch data nil nil))
-      ('wheel (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data)))))
+      ('wheel
+       (when (or (not romacs-game-input--capture) (romacs-game-input--capturing-p))
+         (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data))))))
       ('reset (romacs-game-input--pointer-reset data)))))
 
 (defun romacs-game-input-map ()
@@ -272,7 +272,7 @@ mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
     (remove-hook 'romacs--sequence-start-functions #'romacs-game-input--sequence-start t)
     (remove-hook 'romacs--sequence-end-functions #'romacs-game-input--sequence-end t)
     (setq romacs-key-edge-function nil romacs-surface-pointer-function nil
-          romacs-game--profile nil romacs-game-input--edits nil)
+          romacs-game--profile nil romacs-game-input--edits nil romacs-game-input--capture nil)
     (romacs-game-input--release)))
 
 (provide 'romacs-game-input)

@@ -413,8 +413,9 @@ Killing the buffer or changing its mode quits the game.
 (defun romacs-game-session--identity (name args)
   "Steam games share a prefix per App ID, even after launch options change."
   (let ((target (if (equal (car args) "--root") (cddr args) args)))
-    (if (and (equal (car target) "--appid") (cadr target))
-        (cadr target)
+    (if (and (equal (car target) "--appid") (cadr target)
+             (string-match-p "\\`[0-9]+\\'" (cadr target)))
+        (string-to-number (cadr target))
       (cons name args))))
 
 (defun romacs-game-session--running (identity)
