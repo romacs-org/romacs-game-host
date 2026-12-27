@@ -46,12 +46,30 @@ fn connect(listener: UnixListener, stop: &AtomicBool) -> Result<Option<UnixStrea
     Ok(None)
 }
 
+// Before the window manager subscribes to window changes, create and
+// retire the temporary drawable used by the GPU export path.
+fn prepare_picture(
+    conn: &RustConnection,
+    size: (u16, u16),
+    surface: &Surface,
+) -> Result<Option<x11::Picture>> {
+    let gpu = std::env::var("ROMACS_GAME_DMABUF").as_deref() == Ok("1");
+    let picture = x11::Picture::new(conn, size, surface.region(), gpu);
+    if gpu {
+        return picture
+            .context("ROMACS_GAME_DMABUF=1: GPU export unavailable")
+            .map(Some);
+    }
+    // Servers without an attachable MIT-SHM segment still support GetImage.
+    Ok(picture.ok())
+}
+
 // Keep frame acknowledgements off the input path. Never queue stale pictures.
 fn frames(
     mut surface: Surface,
     conn: RustConnection,
-    width: u16,
-    height: u16,
+    mut picture: Option<x11::Picture>,
+    (width, height): (u16, u16),
     stop: Arc<AtomicBool>,
     cursor: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -60,17 +78,21 @@ fn frames(
     let interval = Duration::from_secs_f64(1.0 / 60.0);
     while !stop.load(Ordering::Relaxed) {
         let start = Instant::now();
-        let mut pixels = x11::capture(&conn, width, height)?;
-        // The root stays black while Proton prepares its prefix. Keep the
-        // buffer's starting notice visible until there is something to show.
-        if starting && pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]) {
-            starting = false;
-            announce(json!({"type":"playing","cursor":supports_cursor}))?;
+        let visible = supports_cursor && cursor.load(Ordering::Relaxed);
+        if !starting && let Some(picture) = &mut picture {
+            surface.present(|_| picture.capture(&conn, visible))?;
+        } else {
+            let mut pixels = x11::capture(&conn, width, height)?;
+            // A cursor on the black root must not dismiss the starting notice.
+            if starting && pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]) {
+                starting = false;
+                announce(json!({"type":"playing","cursor":supports_cursor}))?;
+            }
+            if visible {
+                x11::paint_cursor(&conn, &mut pixels, width)?;
+            }
+            surface.paint(&pixels)?;
         }
-        if supports_cursor && cursor.load(Ordering::Relaxed) {
-            x11::paint_cursor(&conn, &mut pixels, width)?;
-        }
-        surface.paint(&pixels)?;
         thread::sleep(interval.saturating_sub(start.elapsed()));
     }
     Ok(())
@@ -214,8 +236,9 @@ fn session(
         Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
         result => result?,
     };
-    let screen = X11::new(display.connect()?, width, height)?;
     let capture = display.connect()?;
+    let picture = prepare_picture(&capture, (width, height), &surface)?;
+    let screen = X11::new(display.connect()?, width, height)?;
     display.configure(&mut command);
     if stop.load(Ordering::Relaxed) {
         return Ok(());
@@ -229,7 +252,8 @@ fn session(
     let shutdown = stop.clone();
     let cursor = Arc::new(AtomicBool::new(false));
     let visible = cursor.clone();
-    let painter = thread::spawn(move || frames(surface, capture, width, height, shutdown, visible));
+    let size = (width, height);
+    let painter = thread::spawn(move || frames(surface, capture, picture, size, shutdown, visible));
     supervise(game, &mut display, screen, rx, painter, &stop, &cursor)
 }
 

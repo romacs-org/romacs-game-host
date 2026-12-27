@@ -4,8 +4,10 @@
 mod capture;
 mod client;
 mod desktop;
+mod export;
 mod input;
 mod keys;
+mod picture;
 #[cfg(test)]
 mod tests;
 mod windows;
@@ -23,6 +25,7 @@ use x11rb::rust_connection::RustConnection;
 pub(super) use capture::{capture, cursor_available, paint_cursor};
 use desktop::Desktop;
 use input::{Held, Step, Switch};
+pub(super) use picture::Picture;
 
 /// The display's only window manager, and its keyboard and pointer.
 pub(super) struct X11 {

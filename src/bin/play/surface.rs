@@ -4,7 +4,7 @@ use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg}
 use std::fs::File;
 use std::io::{self, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ const CLASS: u16 = 5;
 const NAME: &[u8] = b"surface-frames";
 const REGION_MAP: u16 = 1;
 const SHM_PAINT: u16 = 3;
+const DMABUF_PAINT: u16 = 4;
 const ACK: u16 = 5;
 const PRODUCER: u64 = 1;
 const REGION: u64 = 1;
@@ -27,6 +28,17 @@ pub(super) struct Surface {
     width: u32,
     height: u32,
     next_paint: Option<u64>,
+}
+
+pub(crate) struct Plane {
+    pub fd: OwnedFd,
+    pub stride: u32,
+    pub offset: u64,
+}
+
+pub(crate) struct DmaBuf {
+    pub modifier: u64,
+    pub planes: Vec<Plane>,
 }
 
 struct Record {
@@ -52,7 +64,7 @@ impl Surface {
         let peer = read_record(&stream, deadline).context("read surface hello")?;
         check_hello(peer)?;
         stream.set_write_timeout(Some(remaining(deadline)?))?;
-        let region = map_region(&stream, size).context("map surface region")?;
+        let region = map_region(&stream, size, deadline).context("map surface region")?;
         Ok(Self {
             stream,
             region,
@@ -69,19 +81,41 @@ impl Surface {
             bgra.len() == (self.width * self.height * 4) as usize,
             "wrong surface frame length"
         );
+        self.present(|region| {
+            region
+                .write_all_at(bgra, 0)
+                .context("write surface pixels")?;
+            Ok(None)
+        })
+    }
+
+    pub(super) fn region(&self) -> &File {
+        &self.region
+    }
+
+    pub(super) fn present<'a>(
+        &mut self,
+        capture: impl FnOnce(&File) -> Result<Option<&'a DmaBuf>>,
+    ) -> Result<()> {
         let seq = self
             .next_paint
             .take()
             .context("surface frame still in use")?;
         let next = seq.checked_add(1).context("surface sequence exhausted")?;
-        self.region
-            .write_all_at(bgra, 0)
-            .context("write surface pixels")?;
+        let gpu = capture(&self.region)?;
         let deadline = Instant::now() + TIMEOUT;
-        self.stream.set_write_timeout(Some(TIMEOUT))?;
-        self.stream
-            .write_all(&paint_record(seq, self.width, self.height))
+        if let Some(buffer) = gpu {
+            let frame = dma_record(seq, self.width, self.height, buffer)?;
+            let descriptors: Vec<_> = buffer.planes.iter().map(|p| p.fd.as_fd()).collect();
+            send_fds(&self.stream, &frame, &descriptors, deadline)?;
+        } else {
+            write_until(
+                &self.stream,
+                &paint_record(seq, self.width, self.height),
+                deadline,
+            )
             .context("send surface paint")?;
+        }
         wait_for_ack(&self.stream, seq, deadline).context("wait for surface ACK")?;
         self.next_paint = Some(next);
         Ok(())
@@ -139,7 +173,30 @@ fn paint_record(seq: u64, width: u32, height: u32) -> Vec<u8> {
     )
 }
 
-fn map_region(mut stream: &UnixStream, size: u64) -> Result<File> {
+fn dma_record(seq: u64, width: u32, height: u32, buffer: &DmaBuf) -> Result<Vec<u8>> {
+    ensure!(
+        (1..=4).contains(&buffer.planes.len()),
+        "invalid plane count"
+    );
+    let mut fields = Vec::with_capacity(37 + 20 * buffer.planes.len());
+    fields.extend(PRODUCER.to_le_bytes());
+    fields.extend(seq.to_le_bytes());
+    fields.extend(width.to_le_bytes());
+    fields.extend(height.to_le_bytes());
+    fields.extend(*b"AR24");
+    fields.extend(buffer.modifier.to_le_bytes());
+    fields.push(buffer.planes.len() as u8);
+    for plane in &buffer.planes {
+        fields.extend(plane.stride.to_le_bytes());
+        fields.extend(plane.offset.to_le_bytes());
+        // DRI3 supplies no plane lengths. Use Romacs's unknown-size convention,
+        // including for auxiliary planes whose height differs from the image.
+        fields.extend(0_u64.to_le_bytes());
+    }
+    Ok(record(seq + 1, CLASS, DMABUF_PAINT, &[&fields]))
+}
+
+fn map_region(stream: &UnixStream, size: u64, deadline: Instant) -> Result<File> {
     let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
     let file = File::from(memfd_create("romacs-game", flags)?);
     file.set_len(size)?;
@@ -150,22 +207,49 @@ fn map_region(mut stream: &UnixStream, size: u64) -> Result<File> {
         REGION_MAP,
         &[&REGION.to_le_bytes(), &size.to_le_bytes()],
     );
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    let rights = [file.as_fd()];
-    ensure!(
-        control.push(SendAncillaryMessage::ScmRights(&rights)),
-        "missing space for surface descriptor"
-    );
-    let sent = sendmsg(
-        stream,
-        &[IoSlice::new(&map)],
-        &mut control,
-        SendFlags::NOSIGNAL,
-    )?;
-    ensure!(sent > 0, "surface descriptor not sent");
-    stream.write_all(&map[sent..])?;
+    send_fds(stream, &map, &[file.as_fd()], deadline)?;
     Ok(file)
+}
+
+fn send_fds(
+    stream: &UnixStream,
+    bytes: &[u8],
+    fds: &[BorrowedFd<'_>],
+    deadline: Instant,
+) -> Result<()> {
+    let sent = loop {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        ensure!(
+            control.push(SendAncillaryMessage::ScmRights(fds)),
+            "missing descriptor space"
+        );
+        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        match sendmsg(
+            stream,
+            &[IoSlice::new(bytes)],
+            &mut control,
+            SendFlags::NOSIGNAL,
+        ) {
+            Err(rustix::io::Errno::INTR) => continue,
+            result => break result?,
+        }
+    };
+    ensure!(sent > 0, "surface descriptors not sent");
+    write_until(stream, &bytes[sent..], deadline)
+}
+
+fn write_until(mut stream: &UnixStream, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+    while !bytes.is_empty() {
+        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        match stream.write(bytes) {
+            Ok(0) => anyhow::bail!("surface stream closed"),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 fn remaining(deadline: Instant) -> Result<Duration> {
@@ -370,6 +454,99 @@ mod tests {
             }
         }
         host.join().unwrap()
+    }
+
+    fn demo_buffer(count: usize) -> Result<DmaBuf> {
+        let planes = (0..count)
+            .map(|i| {
+                let file = tempfile::tempfile()?;
+                file.write_all_at(&[i as u8], 0)?;
+                Ok(Plane {
+                    fd: file.into(),
+                    stride: 8 + i as u32,
+                    offset: i as u64,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(DmaBuf {
+            modifier: 99,
+            planes,
+        })
+    }
+
+    fn receive_gpu(peer: &mut UnixStream, n: usize) -> Result<Vec<u8>> {
+        let mut bytes = vec![0; 53 + 20 * n];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let received = recvmsg(
+            &*peer,
+            &mut [IoSliceMut::new(&mut bytes[..1])],
+            &mut control,
+            RecvFlags::CMSG_CLOEXEC,
+        )?;
+        assert_eq!(received.bytes, 1);
+        let Some(RecvAncillaryMessage::ScmRights(fds)) = control.drain().next() else {
+            panic!("missing DMA-BUF descriptors")
+        };
+        let mut ids = Vec::new();
+        for fd in fds {
+            let mut id = [0];
+            File::from(fd).read_exact_at(&mut id, 0)?;
+            ids.push(id[0]);
+        }
+        assert_eq!(ids, (0..n as u8).collect::<Vec<_>>());
+        peer.read_exact(&mut bytes[1..])?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn gpu_planes_follow_the_first_frame_and_keep_the_same_ack_sequence() -> Result<()> {
+        for n in [0, 5] {
+            assert!(dma_record(1, 2, 1, &demo_buffer(n)?).is_err());
+        }
+        for n in [1, 2, 4] {
+            let (mut surface, mut peer, _) = connected()?;
+            let buffer = demo_buffer(n)?;
+            let host = thread::spawn(move || {
+                surface.paint(&[0; 8])?;
+                surface.present(|_| Ok(Some(&buffer)))
+            });
+            peer.read_exact(&mut [0; 64])?;
+            peer.write_all(&ack(1, 1))?;
+            let bytes = receive_gpu(&mut peer, n)?;
+            assert_eq!(bytes[..8], 3u64.to_le_bytes());
+            assert_eq!(bytes[8..12], [5, 0, 4, 0]);
+            assert_eq!(bytes[12..16], (37 + 20 * n as u32).to_le_bytes());
+            assert_eq!(bytes[16..24], 1u64.to_le_bytes());
+            assert_eq!(bytes[24..32], 2u64.to_le_bytes());
+            assert_eq!(bytes[32..40], [2, 0, 0, 0, 1, 0, 0, 0]);
+            assert_eq!(&bytes[40..44], b"AR24");
+            assert_eq!(bytes[44..52], 99u64.to_le_bytes());
+            assert_eq!(bytes[52], n as u8);
+            for (i, p) in bytes[53..].chunks_exact(20).enumerate() {
+                assert_eq!(p[..4], (8 + i as u32).to_le_bytes());
+                assert_eq!(p[4..12], (i as u64).to_le_bytes());
+                assert_eq!(p[12..], [0; 8]);
+            }
+            peer.write_all(&ack(1, 2))?;
+            host.join().unwrap()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_gpu_ack_prevents_even_beginning_another_capture() -> Result<()> {
+        let (mut surface, mut peer, _) = connected()?;
+        let buffer = demo_buffer(2)?;
+        peer.write_all(&ack(2, 1))?;
+        peer.shutdown(Shutdown::Write)?;
+        assert!(surface.present(|_| Ok(Some(&buffer))).is_err());
+        assert!(
+            surface
+                .present(|_| panic!("reused an outstanding frame"))
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

@@ -290,3 +290,23 @@ romacs -Q --batch -L lisp -l tests/romacs-steam-tests.el \
 Use synthetic fixtures in contributions. Keep account data, Steam caches
 and game files out of issues and patches. Report sensitive problems
 privately to a maintainer.
+
+## Frame transfer on Linux
+
+The host aims for 60 frames per second. It uses XRender and MIT-SHM 1.2
+when available and falls back to XGetImage on older servers.
+
+For faster high-resolution play when Xwayland and Romacs use the same
+Vulkan-capable GPU, evaluate this before starting a game.
+
+```elisp
+(setenv "ROMACS_GAME_DMABUF" "1")
+```
+
+This keeps the picture on the GPU. It requires DRI3 1.2, Composite and
+a compatible Vulkan importer. If export fails, the host stops before
+launch. Romacs can acknowledge a frame even if the driver rejected it.
+If the picture freezes or stays black, quit the game, evaluate
+`(setenv "ROMACS_GAME_DMABUF" nil)` and launch again.
+
+Neither path changes the game's frame limit.

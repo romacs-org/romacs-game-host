@@ -40,5 +40,5 @@ optional = true
 
 [dependencies.x11rb]
 version = "0.13"
-features = ["xtest", "xfixes"]
+features = ["xtest", "xfixes", "render", "shm", "composite", "dri3"]
 optional = true
