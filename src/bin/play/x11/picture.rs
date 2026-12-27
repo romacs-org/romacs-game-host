@@ -31,7 +31,8 @@ enum Transfer {
 }
 
 struct Cursor {
-    serial: u32,
+    width: u16,
+    pixels: Vec<u32>,
     picture: u32,
 }
 
@@ -207,9 +208,11 @@ impl Picture {
         }
         let x = i16::try_from(i32::from(c.x) - i32::from(c.xhot))?;
         let y = i16::try_from(i32::from(c.y) - i32::from(c.yhot))?;
+        let (w, h) = (c.width, c.height);
+        // XRecolorCursor can change the pixels without changing the serial.
         let picture = match &self.cursor {
-            Some(last) if last.serial == c.cursor_serial => last.picture,
-            _ => self.upload(conn, &c)?,
+            Some(last) if last.width == w && last.pixels == c.cursor_image => last.picture,
+            _ => self.upload(conn, c)?,
         };
         conn.render_composite(
             PictOp::OVER,
@@ -222,14 +225,14 @@ impl Picture {
             0,
             x,
             y,
-            c.width,
-            c.height,
+            w,
+            h,
         )?
         .check()?;
         Ok(())
     }
 
-    fn upload(&mut self, conn: &RustConnection, c: &GetCursorImageReply) -> Result<u32> {
+    fn upload(&mut self, conn: &RustConnection, c: GetCursorImageReply) -> Result<u32> {
         let data: Vec<_> = c
             .cursor_image
             .iter()
@@ -262,7 +265,8 @@ impl Picture {
         context.check()?;
         upload.check()?;
         if let Some(old) = self.cursor.replace(Cursor {
-            serial: c.cursor_serial,
+            width: c.width,
+            pixels: c.cursor_image,
             picture,
         }) {
             conn.render_free_picture(old.picture)?;
@@ -296,18 +300,12 @@ mod tests {
         }
     }
 
-    fn check(gpu: bool) -> Result<()> {
-        let name = std::env::var("ROMACS_PLAY_TEST_DISPLAY")?;
-        let (conn, _) = RustConnection::connect(Some(&name))?;
-        let screen = &conn.setup().roots[0];
-        let root = screen.root;
-        let (w, h) = (screen.width_in_pixels, screen.height_in_pixels);
-        let file = tempfile::tempfile()?;
-        file.set_len(u64::from(w) * u64::from(h) * 4)?;
-        let before = conn.query_tree(root)?.reply()?.children;
-        let mut picture = Picture::new(&conn, (w, h), &file, gpu)?;
-        assert_eq!(before, conn.query_tree(root)?.reply()?.children);
-        assert!(cursor_available(&conn));
+    fn setup_cursor(conn: &RustConnection, root: u32, w: u16, h: u16) -> Result<u32> {
+        let font = conn.generate_id()?;
+        let cursor = conn.generate_id()?;
+        conn.open_font(font, b"cursor")?.check()?;
+        conn.create_glyph_cursor(cursor, font, font, 68, 69, 0, 0, 0, 65535, 65535, 65535)?
+            .check()?;
         let window = conn.generate_id()?;
         conn.create_window(
             0,
@@ -320,10 +318,50 @@ mod tests {
             0,
             x11rb::protocol::xproto::WindowClass::INPUT_OUTPUT,
             0,
-            &x11rb::protocol::xproto::CreateWindowAux::new().background_pixel(0x4173a1),
+            &x11rb::protocol::xproto::CreateWindowAux::new()
+                .background_pixel(0x4173a1)
+                .cursor(cursor),
         )?
         .check()?;
         conn.map_window(window)?.check()?;
+        Ok(cursor)
+    }
+
+    fn recolor(
+        picture: &mut Picture,
+        conn: &RustConnection,
+        file: &File,
+        cursor: u32,
+    ) -> Result<()> {
+        let w = picture.size.0;
+        conn.warp_pointer(0u32, conn.setup().roots[0].root, 0, 0, 0, 0, 64, 64)?
+            .check()?;
+        let before = pixels(picture, conn, file, true)?;
+        conn.recolor_cursor(cursor, 65535, 0, 0, 0, 65535, 0)?
+            .check()?;
+        let mut expected = capture(conn, w, picture.size.1)?;
+        paint_cursor(conn, &mut expected, w)?;
+        assert!(expected != before, "fixture did not recolor the cursor");
+        assert!(
+            expected == pixels(picture, conn, file, true)?,
+            "stale cursor colors"
+        );
+        Ok(())
+    }
+
+    fn check(gpu: bool) -> Result<()> {
+        let name = std::env::var("ROMACS_PLAY_TEST_DISPLAY")?;
+        let (conn, _) = RustConnection::connect(Some(&name))?;
+        let screen = &conn.setup().roots[0];
+        let root = screen.root;
+        let (w, h) = (screen.width_in_pixels, screen.height_in_pixels);
+        let file = tempfile::tempfile()?;
+        file.set_len(u64::from(w) * u64::from(h) * 4)?;
+        let before = conn.query_tree(root)?.reply()?.children;
+        let mut picture = Picture::new(&conn, (w, h), &file, gpu)?;
+        assert_eq!(before, conn.query_tree(root)?.reply()?.children);
+        assert!(cursor_available(&conn));
+        let cursor = setup_cursor(&conn, root, w, h)?;
         let background = capture(&conn, w, h)?;
         assert!(
             background
@@ -357,7 +395,7 @@ mod tests {
             );
         }
         assert!(seen, "a visible X cursor is required");
-        Ok(())
+        recolor(&mut picture, &conn, &file, cursor)
     }
 
     #[test]
