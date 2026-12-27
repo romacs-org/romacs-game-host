@@ -19,12 +19,13 @@ pub(super) enum Game {
     },
 }
 
-pub(super) const USAGE: &str = "[--width W --height H] ([--root DIR] --appid ID --exe RELATIVE [-- ARGS...] | [--root DIR] --appid 394360 | -- PROGRAM [ARGS...])";
+pub(super) const USAGE: &str = "[--width W --height H] [--wrapper-arg ARG]... ([--root DIR] --appid ID --exe RELATIVE [-- ARGS...] | [--root DIR] --appid 394360 | -- PROGRAM [ARGS...])";
 
 pub(super) struct Options {
     pub width: u16,
     pub height: u16,
     pub target: Target,
+    pub wrapper: Vec<OsString>,
 }
 
 fn game(id: OsString, mut args: std::vec::IntoIter<OsString>) -> Result<Game> {
@@ -59,6 +60,7 @@ fn game(id: OsString, mut args: std::vec::IntoIter<OsString>) -> Result<Game> {
 pub(super) fn parse(args: Vec<OsString>) -> Result<Options> {
     let (mut width, mut height, mut root) = (1280, 720, None);
     let mut args = args.into_iter();
+    let mut wrapper = Vec::new();
     let target = loop {
         let flag = args.next().context(USAGE)?;
         let value = args
@@ -74,6 +76,7 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<Options> {
         match flag.to_str() {
             Some("--width") => width = size()?,
             Some("--height") => height = size()?,
+            Some("--wrapper-arg") => wrapper.push(value),
             Some("--root") => root = Some(PathBuf::from(value)),
             Some("--appid") => break Target::Steam(root, game(value, args)?),
             Some("--") if root.is_none() => {
@@ -90,6 +93,7 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<Options> {
         width,
         height,
         target,
+        wrapper,
     })
 }
 
@@ -156,6 +160,26 @@ mod tests {
         ] {
             assert!(options(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn wrappers_are_literal_and_stop_at_the_target() {
+        let options = options(&[
+            "--wrapper-arg",
+            "my wrapper",
+            "--wrapper-arg",
+            "--",
+            "--",
+            "game",
+            "--wrapper-arg",
+            "nested",
+        ])
+        .unwrap();
+        assert_eq!(options.wrapper, ["my wrapper", "--"]);
+        let Target::Local(args) = options.target else {
+            panic!()
+        };
+        assert_eq!(args, ["game", "--wrapper-arg", "nested"]);
     }
 
     #[test]

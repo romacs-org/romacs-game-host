@@ -234,19 +234,20 @@ fn run() -> Result<()> {
         width,
         height,
         target,
+        wrapper,
     } = control::parse(std::env::args_os().skip(1).collect())?;
     let stop = Arc::new(AtomicBool::new(false));
     let rx = controls(&stop)?;
     let (command, _prefix_lock) = match target {
         Target::Steam(root, game) => {
-            let (command, lock) = match launch::steam(root, game, &stop) {
+            let (command, lock) = match launch::steam(root, game, &wrapper, &stop) {
                 Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
                 result => result?,
             };
             (command, Some(lock))
         }
         Target::Local(argv) => {
-            let mut cmd = Command::new(&argv[0]);
+            let mut cmd = launch::program(&wrapper, &argv[0]);
             cmd.args(&argv[1..]);
             (cmd, None)
         }

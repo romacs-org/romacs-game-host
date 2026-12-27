@@ -9,7 +9,12 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn launch(command: &[&str]) -> (Child, PathBuf) {
+    launch_wrapped(&[], command)
+}
+
+fn launch_wrapped(wrapper: &[&str], command: &[&str]) -> (Child, PathBuf) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_romacs-game-play"))
+        .args(wrapper.iter().flat_map(|arg| ["--wrapper-arg", *arg]))
         .arg("--")
         .args(command)
         .env_remove("WAYLAND_DISPLAY")
@@ -73,15 +78,28 @@ fn parent_eof_during_silent_handshake_cancels_launch() {
 #[test]
 #[ignore = "requires Weston, Xwayland and setsid"]
 fn quit_during_pending_ack_reaps_detached_children() {
+    cleanup_probe(&[]);
+}
+
+#[test]
+#[ignore = "requires Weston, Xwayland, bubblewrap and setsid"]
+fn sigterm_reaps_wrapped_children() {
+    cleanup_probe(&["bwrap", "--bind", "/", "/", "--dev", "/dev", "--"]);
+}
+
+fn cleanup_probe(wrapper: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let pid_path = dir.path().join("pid");
-    let (mut child, path) = launch(&[
-        "sh",
-        "-c",
-        r#"setsid sh -c 'echo $$ > "$1"; exec sleep 45' sh "$1" & wait"#,
-        "sh",
-        pid_path.to_str().unwrap(),
-    ]);
+    let (mut child, path) = launch_wrapped(
+        wrapper,
+        &[
+            "sh",
+            "-c",
+            r#"setsid sh -c 'echo $$ > "$1"; exec sleep 45' sh "$1" & wait"#,
+            "sh",
+            pid_path.to_str().unwrap(),
+        ],
+    );
     let mut socket = UnixStream::connect(&path).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -103,12 +121,22 @@ fn quit_during_pending_ack_reaps_detached_children() {
     let pid = std::fs::read_to_string(pid_path).unwrap();
     let process = Path::new("/proc").join(pid.trim());
     assert!(process.is_dir());
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"{\"type\":\"quit\"}\n")
-        .unwrap();
+    if !wrapper.is_empty() {
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    } else {
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"{\"type\":\"quit\"}\n")
+            .unwrap();
+    }
     stopped(child, &path);
     assert!(!process.exists());
 }

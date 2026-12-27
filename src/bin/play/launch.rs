@@ -2,7 +2,7 @@ use crate::control::Game;
 use anyhow::{Context, Result, ensure};
 use romacs_game_host::{manifests, steam_root};
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
@@ -21,10 +21,22 @@ struct InstalledGame {
     args: Vec<OsString>,
 }
 
+/// Keep the display, signal handlers and prefix lock outside the game's wrapper.
+pub(super) fn program(wrapper: &[OsString], executable: &OsStr) -> Command {
+    if let Some((first, rest)) = wrapper.split_first() {
+        let mut cmd = Command::new(first);
+        cmd.args(rest).arg(executable);
+        cmd
+    } else {
+        Command::new(executable)
+    }
+}
+
 /// Keep the returned directory lock open until the host has stopped the game.
 pub(super) fn steam(
     root: Option<PathBuf>,
     game: Game,
+    wrapper: &[OsString],
     stop: &AtomicBool,
 ) -> Result<(Command, File)> {
     let root = match root {
@@ -41,7 +53,7 @@ pub(super) fn steam(
                 .map(|home| home.join(".local/share"))
         })
         .context("Set XDG_DATA_HOME or HOME to an absolute path for the game prefix")?;
-    prepare(&root, &data, game, stop)
+    prepare(&root, &data, game, wrapper, stop)
 }
 
 fn resolve(root: &Path, game: Game) -> Result<InstalledGame> {
@@ -70,7 +82,13 @@ fn resolve(root: &Path, game: Game) -> Result<InstalledGame> {
     })
 }
 
-fn prepare(root: &Path, data: &Path, game: Game, stop: &AtomicBool) -> Result<(Command, File)> {
+fn prepare(
+    root: &Path,
+    data: &Path,
+    game: Game,
+    wrapper: &[OsString],
+    stop: &AtomicBool,
+) -> Result<(Command, File)> {
     ensure!(
         root.join("steamapps").is_dir() && !root.as_os_str().is_empty(),
         "Missing Steam library at {}",
@@ -84,11 +102,17 @@ fn prepare(root: &Path, data: &Path, game: Game, stop: &AtomicBool) -> Result<(C
         })
         .context("Missing installed Proton - Experimental (1493710) with executable proton")?;
     let (prefix, lock) = lock_prefix(data, game.appid, stop)?;
-    Ok((command(&root, &game, &proton, &prefix), lock))
+    Ok((command(&root, &game, &proton, &prefix, wrapper), lock))
 }
 
-fn command(root: &Path, game: &InstalledGame, proton: &Path, prefix: &Path) -> Command {
-    let mut command = Command::new(proton);
+fn command(
+    root: &Path,
+    game: &InstalledGame,
+    proton: &Path,
+    prefix: &Path,
+    wrapper: &[OsString],
+) -> Command {
+    let mut command = program(wrapper, proton.as_os_str());
     let working_dir = game
         .exe
         .parent()
@@ -206,7 +230,7 @@ mod tests {
             panic!("expected a Steam target with an explicit root")
         };
         assert_eq!(dir, root);
-        super::prepare(&dir, data, game, &AtomicBool::new(false))
+        super::prepare(&dir, data, game, &[], &AtomicBool::new(false))
     }
 
     fn install(root: &Path, id: u32, dir: &str, file: &str) -> Result<()> {

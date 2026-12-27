@@ -40,8 +40,8 @@ nil looks in this checkout's target/release, then on `exec-path'."
 (defvar romacs-game-before-launch-hook nil
   "Run in a new game buffer after input setup, before starting its host.")
 
-(defvar-local romacs-game-host-prefix nil
-  "Optional list of program and arguments to prepend to this game's host.")
+(defvar-local romacs-game-launch-wrapper nil
+  "Optional program and arguments to prepend to the game inside its host.")
 
 (defcustom romacs-game-resolution '(1280 . 720)
   "Width and height in pixels of the screen a new game gets.
@@ -83,7 +83,9 @@ Romacs scales the picture to the window."
   "The command running PROGRAM at RESOLUTION, (WIDTH . HEIGHT), with ARGS.
 The size comes first: what follows -- belongs to the game."
   `(,program "--width" ,(number-to-string (car resolution))
-             "--height" ,(number-to-string (cdr resolution)) ,@args))
+             "--height" ,(number-to-string (cdr resolution))
+             ,@(mapcan (lambda (arg) (list "--wrapper-arg" arg)) romacs-game-launch-wrapper)
+             ,@args))
 
 (defun romacs-game-session--notice (name status failure log)
   "The buffer text for game NAME while it has no picture.
@@ -459,8 +461,7 @@ Killing the buffer or changing its mode quits the game.
         (romacs-game-input-enable profile)
         (run-hooks 'romacs-game-before-launch-hook)
         (romacs-game-session--spawn
-         (append romacs-game-host-prefix
-                 (romacs-game-session--command program romacs-game-resolution args))))
+         (romacs-game-session--command program romacs-game-resolution args)))
     (error (romacs-game-session--finish (error-message-string err))
            (signal (car err) (cdr err)))))
 

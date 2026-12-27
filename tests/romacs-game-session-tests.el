@@ -329,5 +329,17 @@ echo eof >>\"$dir/input\"\n")
     (should (eq (key-binding (kbd "C-c C-f")) #'romacs-game-toggle-fullscreen))
     (should (eq (key-binding [down-mouse-1]) #'romacs-surface-view-select-window))))
 
+(ert-deftest romacs-game-session-game-wrapper ()
+  (with-temp-buffer
+    (let ((romacs-game-before-launch-hook
+           (list (lambda () (setq-local romacs-game-launch-wrapper '("wrap" "--")))))
+          (romacs-game-resolution '(1280 . 720))
+          argv)
+      (cl-letf (((symbol-function 'romacs-game-session--spawn)
+                 (lambda (command) (setq argv command))))
+        (romacs-game-session--launch "Fixture" 'hoi4 '("--" "demo") "/host")
+        (should (equal argv '("/host" "--width" "1280" "--height" "720"
+                              "--wrapper-arg" "wrap" "--wrapper-arg" "--" "--" "demo")))))))
+
 (provide 'romacs-game-session-tests)
 ;;; romacs-game-session-tests.el ends here
