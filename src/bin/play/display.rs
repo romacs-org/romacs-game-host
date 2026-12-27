@@ -121,10 +121,14 @@ fn write_authority(dir: &Path, number: u16, cookie: &[u8; 16]) -> Result<NamedTe
 }
 
 fn start_weston(dir: &Path, width: u16, height: u16) -> Result<Server> {
-    let mut command =
-        Command::new(env::var_os("ROMACS_GAME_WESTON").unwrap_or_else(|| "weston".into()));
+    let weston = env::var_os("ROMACS_GAME_WESTON")
+        .unwrap_or_else(|| option_env!("ROMACS_GAME_WESTON").unwrap_or("weston").into());
+    let mut command = Command::new(weston);
     server_env(&mut command, dir, "weston.log")?;
-    if let Some(mesa) = env::var_os("ROMACS_GAME_MESA").map(PathBuf::from) {
+    if let Some(mesa) = env::var_os("ROMACS_GAME_MESA")
+        .or_else(|| option_env!("ROMACS_GAME_MESA").map(Into::into))
+        .map(PathBuf::from)
+    {
         command.env("GBM_BACKENDS_PATH", mesa.join("lib/gbm")).env(
             "__EGL_VENDOR_LIBRARY_FILENAMES",
             mesa.join("share/glvnd/egl_vendor.d/50_mesa.json"),

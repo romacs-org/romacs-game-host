@@ -1,0 +1,181 @@
+mod children;
+mod control;
+mod display;
+mod launch;
+mod surface;
+mod x11;
+
+use anyhow::{Context, Result, bail};
+use control::{Options, Target};
+use display::Display;
+use serde_json::{Value, json};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+use surface::Surface;
+use x11::X11;
+use x11rb::rust_connection::RustConnection;
+
+fn announce(message: Value) -> Result<()> {
+    writeln!(io::stdout().lock(), "{message}")?;
+    Ok(())
+}
+
+fn connect(listener: UnixListener, stop: &AtomicBool) -> Result<Option<UnixStream>> {
+    listener.set_nonblocking(true)?;
+    let start = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((socket, _)) => return Ok(Some(socket)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            bail!("Romacs did not connect to game surface");
+        }
+    }
+    Ok(None)
+}
+
+// Keep frame acknowledgements off the input path. Never queue stale pictures.
+fn frames(
+    mut surface: Surface,
+    conn: RustConnection,
+    width: u16,
+    height: u16,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let interval = Duration::from_secs_f64(1.0 / 60.0);
+    while !stop.load(Ordering::Relaxed) {
+        let start = Instant::now();
+        let pixels = x11::capture(&conn, width, height)?;
+        surface.paint(&pixels)?;
+        thread::sleep(interval.saturating_sub(start.elapsed()));
+    }
+    Ok(())
+}
+
+fn supervise(
+    mut game: Child,
+    display: &mut Display,
+    mut screen: X11,
+    events: mpsc::Receiver<Result<Value>>,
+    painter: thread::JoinHandle<Result<()>>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(status) = game.try_wait()? {
+            if !status.success() {
+                bail!("Game exited with {status}");
+            }
+            break;
+        }
+        display.check()?;
+        if painter.is_finished() {
+            return painter
+                .join()
+                .map_err(|_| anyhow::anyhow!("Game frame thread stopped"))?;
+        }
+        screen.tick()?;
+        match events.recv_timeout(Duration::from_millis(4)) {
+            Ok(event) => screen.input(&event?)?,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => (),
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = screen.input(&json!({"type":"reset"}));
+    Ok(())
+}
+
+fn session(mut command: Command, width: u16, height: u16) -> Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        signal_hook::flag::register(signal, stop.clone())?;
+    }
+    let (tx, rx) = mpsc::sync_channel(256);
+    let done = stop.clone();
+    thread::spawn(
+        move || match control::read(io::stdin().lock(), tx.clone()) {
+            Ok(()) => done.store(true, Ordering::Relaxed),
+            Err(err) => {
+                let _ = tx.send(Err(err));
+            }
+        },
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("romacs-game-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let socket = dir.path().join("frames");
+    let listener = UnixListener::bind(&socket)?;
+    announce(json!({"type":"ready","socket":socket,"width":width,"height":height}))?;
+    let Some(stream) = connect(listener, &stop)? else {
+        return Ok(());
+    };
+    let surface = Surface::new(stream, width, height)?;
+    let mut display = Display::start(dir.path(), width, height)?;
+    let screen = X11::new(display.connect()?, width, height)?;
+    let capture = display.connect()?;
+    display.configure(&mut command);
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let game = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Starting game")?;
+    let shutdown = stop.clone();
+    let painter = thread::spawn(move || frames(surface, capture, width, height, shutdown));
+    supervise(game, &mut display, screen, rx, painter, &stop)
+}
+
+fn run() -> Result<()> {
+    let Options {
+        width,
+        height,
+        target,
+    } = control::parse(std::env::args_os().skip(1).collect())?;
+    let (command, _prefix_lock) = match target {
+        Target::Hoi4(root) => {
+            let (command, lock) = launch::hoi4(root)?;
+            (command, Some(lock))
+        }
+        Target::Local(argv) => {
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..]);
+            (cmd, None)
+        }
+    };
+    children::adopt()?;
+    let result = session(command, width, height);
+    children::finish().context("Cleaning up game processes")?;
+    result
+}
+
+fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--help") {
+        println!(
+            "Usage: romacs-game-play [--width W --height H] ([--root DIR] --appid 394360 | -- PROGRAM [ARGS...])"
+        );
+        return ExitCode::SUCCESS;
+    }
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = announce(json!({"type":"error","message":format!("{err:#}")}));
+            ExitCode::FAILURE
+        }
+    }
+}
