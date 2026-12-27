@@ -50,6 +50,15 @@ Held keys keep their targets until released.  Reapply after editing
   (let ((romacs-game-key-profiles `((local (,chord . ,(or direction 'up))))))
     (seq-find (lambda (entry) (consp (car entry))) (romacs-game-input--rules 'local))))
 
+(defun romacs-game-input--annotate (rules direction)
+  "Show Control chords assigned to DIRECTION by RULES."
+  (let* ((arrow (concat "Arrow" (capitalize direction)))
+         (keys (seq-filter (lambda (rule) (equal (cdr rule) arrow)) rules)))
+    (when keys
+      (concat (make-string (- 9 (length direction)) ?\s)
+              (mapconcat (lambda (rule) (concat "C-" (downcase (substring (cadar rule) 3))))
+                         keys ", ")))))
+
 (defun romacs-game-input-set-key (chord direction)
   "Bind CHORD, a string like \"C-f\", to DIRECTION in this game buffer.
 DIRECTION is left, right, up, down or nil to unbind.  Changes affect
@@ -57,10 +66,15 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
   (interactive
    (let* ((key (read-string "Control chord (e.g. C-f): "))
           (physical (car (romacs-game-input--rule key nil)))
-          (current (cdr (assoc physical romacs-game-input--remaps)))
-          (prompt (format "Bind %s (currently %s): " key
-                          (if current (downcase (string-remove-prefix "Arrow" current)) "unbound")))
-          (choice (completing-read prompt '("left" "right" "up" "down" "unbind") nil t)))
+          (rules romacs-game-input--remaps)
+          (current (cdr (assoc physical rules)))
+          (default (if current (downcase (string-remove-prefix "Arrow" current)) "unbind"))
+          (completion-extra-properties
+           (list :display-sort-function #'identity
+                 :annotation-function (lambda (name) (romacs-game-input--annotate rules name))))
+          (choice (completing-read (format "Bind %s to: " key)
+                                   '("up" "down" "left" "right" "unbind")
+                                   nil t nil nil default)))
      (list key (unless (equal choice "unbind") (intern choice)))))
   (romacs-game-input--check-buffer)
   (let* ((rule (romacs-game-input--rule chord direction))

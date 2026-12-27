@@ -341,12 +341,15 @@ A host that exits closes its stream first, which is no failure."
 
 (defun romacs-game-session--header ()
   "The header line of a game buffer."
-  (romacs-key-hints
-   (cons '(romacs-game-quit . "quit")
-         (when (eq romacs-game-session--status 'running)
-           '((romacs-game-input-set-key . "bind key")
-             (romacs-game-toggle-fullscreen . "fullscreen"))))
-   'default (window-width)))
+  (let* ((quit '((romacs-game-quit . "quit")))
+         (actions (and (eq romacs-game-session--status 'running)
+                       '((romacs-game-input-set-key . "bind key")
+                         (romacs-game-toggle-fullscreen . "fullscreen"))))
+         ;; Leave room for the buffer name and Game badge.
+         (width (max 0 (- (window-width) (string-width (buffer-name)) 12)))
+         (hints (romacs-key-hints (append actions quit))))
+    (if (<= (string-width hints) width) hints
+      (romacs-key-hints (append quit actions) nil width))))
 
 (defvar romacs-game-mode-map
   (let ((map (make-sparse-keymap)))

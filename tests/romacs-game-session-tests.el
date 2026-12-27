@@ -143,6 +143,8 @@ echo eof >>\"$dir/input\"\n")
           (let ((header (romacs-game-session--header)))
             (dolist (text '("C-c k" "C-c C-q" "quit" "C-c C-f" "fullscreen"))
               (should (string-search text header)))))
+        (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 50)))
+          (should (string-search "C-c C-q" (romacs-game-session--header))))
         (romacs-game--send '((type . "key") (code . "ArrowUp") (pressed . :false))))
       ;; The same game again is shown, not started.
       (should (eq buffer (romacs-game-start "HOI4" 'hoi4 '("--appid" "394360"))))
