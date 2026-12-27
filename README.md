@@ -1,10 +1,10 @@
 # romacs-game-host
 
-Browse and launch Steam games from the Romacs Library. Configure
-per-game controls in Lisp for Hearts of Iron IV and Doom. The standalone
-Rust reader uses local metadata. An optional Linux host runs HOI4 in a
-Romacs buffer. Library owns search, previews, tags,
-history and links. Opening a game card never starts Steam.
+Browse Steam games in the Romacs Library and change their controls with Lisp.
+The standalone Rust reader uses local metadata. An optional Linux host
+runs compatible Windows games in a Romacs buffer through Proton. Library
+owns search, previews, tags, history and links. Opening a game card never
+starts Steam.
 
 ## Run from this checkout
 
@@ -40,7 +40,7 @@ and the game bookmark handler available when you reopen Library.
 
 | On a game card | Action |
 | --- | --- |
-| `i` | Play installed Hearts of Iron IV in Romacs on Linux |
+| `i` | Play a registered, installed game in Romacs on Linux |
 | `p` | Recheck installation and ask Steam to play the game |
 | `o` | Show a cached title in Steam, or play an installed game |
 | `g` | Read current game details again |
@@ -70,17 +70,23 @@ executable paths if they are outside PATH. Set `ROMACS_GAME_MESA` to a
 matching Mesa prefix if needed. These variables can be supplied at build
 time and overridden at runtime.
 
-Install the Windows build of HOI4 and Proton Experimental through Steam.
-Run `M-x romacs-steam`, select Hearts of Iron IV, press `RET`, then `i`.
-The card rechecks the installation. The host starts the installed
-`hoi4.exe` directly under Proton, skips the Paradox launcher and shows the
-game on a private display in `*Hearts of Iron IV*`. Initial setup
-and loading can take several minutes. No camera mod is needed.
+Install Proton Experimental and the Windows game through Steam. Rebuild the
+play host when upgrading from the HOI4-only version. Run `M-x romacs-steam`,
+select a game, press `RET`, then `i`. The card rechecks the installation.
+The game runs on a private display. Selecting it again returns to the
+same buffer. First launch can take several minutes.
+
+- **Hearts of Iron IV** runs directly, skipping the Paradox launcher.
+  The in-buffer controls work without a mod.
+- **Sekiro** needs Steam running and signed in before launch. Without it
+  the game may hand off to Steam outside Romacs. The title screen and
+  remapped input have been tested. Combat and camera control are unverified.
 
 | In the game buffer | Action |
 | --- | --- |
-| `C-f`, `C-b`, `C-n`, `C-p` | Hold to pan right, left, down or up |
-| `C-c k` | Type a chord such as `C-f`, then choose an arrow or `unbind` for this buffer |
+| `C-f`, `C-b`, `C-n`, `C-p` | HOI4 arrows or Sekiro D, A, S, W respectively |
+| `C-c k` | Edit a key for this buffer, or choose `unbind` |
+| `C-c m` | Toggle relative mouse capture. `C-g` releases it |
 | `M-x romacs-game-input-apply-profile` | Reapply a named profile, or clear remaps |
 | `C-c C-f` | Toggle fullscreen |
 | `C-c C-q` | Stop the game and close the buffer immediately |
@@ -92,8 +98,8 @@ standard error stream when available.
 **Save in the game before quitting.** Killing the buffer or changing its
 major mode also stops the game without prompting. The Proton prefix,
 including its Documents folder, lives under
-`$XDG_DATA_HOME/romacs-game/394360` (normally
-`~/.local/share/romacs-game/394360`). It is separate from Steam's saves
+`$XDG_DATA_HOME/romacs-game/<appid>` (normally
+`~/.local/share/romacs-game/<appid>`). It is separate from Steam's saves
 and settings. Programs still have your user permissions. Only run trusted
 programs. Steam Cloud, DLC, overlay, multiplayer and audio are unverified.
 
@@ -102,8 +108,8 @@ launch to change the default 1280×720. Local X11 programs must keep the
 private display at its launch resolution. Use the normal pointer, clicks
 and wheel. Romacs keeps Control, Alt and Meta for commands and remapping,
 so game shortcuts such as Ctrl-click are unavailable. `C-c`, `C-x` and
-`C-g` stay reserved. Numeric keypad keys and relative mouse capture are
-unsupported.
+`C-g` stay reserved. Numeric keypad keys are unsupported. Capture is opt-in.
+After losing focus, use `C-c m` to capture again.
 
 With the checkout's Lisp directory on `load-path`, agents and Lisp callers
 can also start a local X11 program with explicit arguments, then edit its
@@ -118,20 +124,59 @@ frames separately through Romacs surface-frames v1.
 
 ## Personal controls
 
-Add this checkout's `lisp` directory to `load-path` and load
-`(require 'romacs-game)`. Controls work independently of the Steam reader.
-The default profiles for `hoi4` and `doom` map **C-f / C-b / C-n / C-p**
-to **Right / Left / Down / Up**. Set a different profile in your init
-with one Control-letter chord per direction.
+Add this checkout's `lisp` directory to `load-path`. You or an agent
+can evaluate the following from any buffer. The example restores the
+built-in Sekiro controls, including Space, left click and right click.
 
 ```elisp
-(romacs-game-set-keys 'doom
-  '(("C-h" . left) ("C-j" . down) ("C-k" . up) ("C-l" . right)))
+(require 'romacs-game)
+(romacs-game-set-keys 'sekiro
+  '(("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
+    ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3)))
 ```
 
-Editing a profile takes effect the next time you start a buffer, export or
-apply it. Held keys keep their original targets until release.
-The extension does not intercept desktop input.
+The setter validates and replaces the whole profile. To change just
+one binding, copy the existing profile and edit that copy.
+
+```elisp
+(let ((keys (copy-tree (romacs-game-bindings 'sekiro))))
+  (setf (alist-get "C-j" keys nil nil #'equal) "RET")
+  (romacs-game-set-keys 'sekiro keys))
+```
+
+- Changes apply immediately to buffers using that profile. Held keys keep
+  their original targets until release. Buffer edits made with `C-c k`
+  or `romacs-game-input-set-key` take priority, including local unbinds.
+  Reapply the profile to discard local edits. No desktop input is intercepted.
+- Put the setter call in your init for persistence. A saved custom value of
+  `romacs-game-key-profiles` replaces the defaults. Add any missing profile
+  with the setter before launching that game.
+- Sources are plain keyboard keys or exact `C-a` through `C-z` chords except
+  the reserved ones above. While Control is held, unmapped chords do not
+  reach the game. Targets include letters, digits, `"SPC"`, `"RET"`, `"ESC"`,
+  physical codes such as `"KeyW"`, arrow symbols and `mouse-1` through `mouse-5`.
+  The separate Doom adapter and native HOI4 exporter require Control-to-arrow
+  rules. Run those commands again after changing their profiles.
+
+### Register another game
+
+Each `romacs-steam-game-profiles` entry contains a numeric Steam App ID,
+a key profile symbol (or `nil` for no remaps), an executable relative to
+the installation and optional literal arguments. Use the actual ID and
+filename for your game in place of these example values.
+
+```elisp
+(require 'romacs-steam)
+(require 'romacs-game)
+(romacs-game-set-keys 'example '(("C-f" . right) ("j" . mouse-1)))
+(add-to-list 'romacs-steam-game-profiles
+             '(123456 example "bin/Example Game.exe" "--windowed"))
+```
+
+Refresh the game card with `g`. Each command runs directly through Proton
+with the executable's directory as its working directory. Arguments are
+passed without shell expansion. Games that need a separate launcher,
+runtime or Steam services may require `p` for external play.
 
 ### Optional native Hearts of Iron IV controls for external play
 
