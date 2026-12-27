@@ -1,6 +1,7 @@
 ;;; romacs-game-hoi4-tests.el --- Private HOI4 exporter fixtures  -*- lexical-binding: t; -*-
 
 (require 'ert)
+(require 'romacs-game)
 (require 'romacs-game-hoi4)
 
 (defconst romacs-game-hoi4-tests--bindings
@@ -42,6 +43,16 @@
 
 (defun romacs-game-hoi4-tests--export ()
   (romacs-game-hoi4-export "game" "kit" romacs-game-hoi4-tests--bindings))
+
+(ert-deftest romacs-game-hoi4-export-command ()
+  (romacs-game-hoi4-tests--with-game
+    (let ((isolate-boot (if (eq isolate-boot 'bare) 'source isolate-boot))
+          (romacs-game-key-profiles (copy-tree romacs-game-key-profiles)))
+      (romacs-game-set-keys 'hoi4 '(("C-h" . left) ("C-j" . down) ("C-k" . up) ("C-l" . right)))
+      (should (equal (isolate-await (romacs-game-export-hoi4 "game" "kit") 60)
+                     (expand-file-name "kit")))
+      (should (string-search "camera_pan_left={ primary=\"ctrl+h\" secondary=\"LEFT\" }"
+                             (romacs-game-hoi4-tests--read "kit/romacs/keybind_profiles/romacs.txt"))))))
 
 (ert-deftest romacs-game-hoi4-private-kit ()
   (romacs-game-hoi4-tests--with-game
