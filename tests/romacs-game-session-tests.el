@@ -10,13 +10,6 @@
 (defconst romacs-game-session-tests--lisp
   (expand-file-name "../lisp/" (file-name-directory (or load-file-name buffer-file-name))))
 
-(unless (file-exists-p (expand-file-name "romacs-game-input.el" romacs-game-session-tests--lisp))
-  (require 'romacs-surface)
-  (defun romacs-game-input-map () (make-composed-keymap nil romacs-surface-view-mode-map))
-  (defun romacs-game-input-enable (_profile))
-  (defun romacs-game-input-reset ())
-  (provide 'romacs-game-input))
-
 (require 'romacs-game-session
          (expand-file-name "romacs-game-session.el" romacs-game-session-tests--lisp))
 
@@ -25,7 +18,7 @@
 
 (defconst romacs-game-session-tests--ready
   "printf '{\"type\":\"rea'; sleep 0.05
-printf 'dy\",\"socket\":\"/private/frames\",\"width\":1280,\"height\":720}\\n'\n")
+printf 'dy\",\"socket\":\"/private/frames\",\"width\":1280,\"height\":720}\\n{\"type\":\"playing\"}\\n'\n")
 
 (defconst romacs-game-session-tests--serve
   "while IFS= read -r line; do
@@ -275,14 +268,35 @@ echo eof >>\"$dir/input\"\n")
               ((symbol-function 'window-body-height) (lambda (w _) (nth 2 (assq w windows)))))
       (should (equal (romacs-game-session--shown-size (current-buffer)) '(600 500)))
       (with-temp-buffer
-        (setq romacs-game--surface 17 romacs-game-session--size '(1280 720))
+        (setq romacs-game-session--status 'running romacs-game--surface 17 romacs-game-session--size '(1280 720))
         (romacs-game-session--fit)
         (should (equal (cl-subseq (get-text-property (point-min) 'display) 3 7)
                        '(:width 600 :height 500)))))))
 
+(ert-deftest romacs-game-session-detach-retries-after-buffer-death ()
+  (let (calls)
+    (cl-letf (((symbol-function 'romacs-surface-detach-stream)
+               (lambda (stream)
+                 (push stream calls)
+                 (when (null (cdr calls)) (error "Busy")))))
+      (with-temp-buffer
+        (setq romacs-game-session--stream 75)
+        (romacs-game-session--disconnect))
+      (romacs-game-session-tests--wait (lambda () (equal calls '(75 75)))))))
+
+(ert-deftest romacs-game-session-preserves-name-collision ()
+  (with-temp-buffer
+    (rename-buffer "*Game: scratch*")
+    (insert "personal notes")
+    (let ((other (romacs-game-session--new-buffer "scratch")))
+      (should-not (eq (current-buffer) other))
+      (kill-buffer other))
+    (should (equal (buffer-string) "personal notes"))))
+
 (ert-deftest romacs-game-session-keys ()
   (with-temp-buffer
     (use-local-map romacs-game-mode-map)
+    (should (eq (key-binding (kbd "C-c k")) #'romacs-game-input-set-key))
     (should (eq (key-binding (kbd "C-c C-q")) #'romacs-game-quit))
     (should (eq (key-binding (kbd "C-c C-f")) #'romacs-game-toggle-fullscreen))
     (should (eq (key-binding [down-mouse-1]) #'romacs-surface-view-select-window))))

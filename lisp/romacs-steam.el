@@ -110,14 +110,14 @@
   (and (eq system-type 'gnu/linux) (plist-get game :installed)
        (eql (plist-get game :id) 394360)))
 
-(defun romacs-steam--start-buffer (game)
+(defun romacs-steam--start-buffer (game root)
   (unless (romacs-steam--buffer-playable-p game)
     (user-error "No game buffer profile for this installation"))
   (let ((load-path (cons romacs-steam--directory load-path)))
     (require 'romacs-game-session))
   (romacs-game-start
    (plist-get game :name) 'hoi4
-   (append (when romacs-steam-root (list "--root" (expand-file-name romacs-steam-root)))
+   (append (when root (list "--root" root))
            (list "--appid" (number-to-string (plist-get game :id))))))
 
 (defun romacs-steam--card (game)
@@ -147,8 +147,8 @@
     (insert "\n" text)
     (goto-char (point-min))))
 
-(defun romacs-steam--done (job play)
-  "Show JOB's fresh metadata.  Only an explicit PLAY request may start Steam."
+(defun romacs-steam--done (job play root)
+  "Show JOB's fresh metadata from ROOT and handle an explicit PLAY request."
   (setq romacs-steam--request nil)
   (condition-case err
       (let ((game (isolate-await job)))
@@ -166,7 +166,7 @@
       (condition-case err
           (if (eq play 'buffer)
               (if (eq (window-buffer (selected-window)) (current-buffer))
-                  (romacs-steam--start-buffer romacs-steam--game)
+                  (romacs-steam--start-buffer romacs-steam--game root)
                 (message "Select the game card to play in Romacs"))
             (romacs-steam--launch (format "steam://rungameid/%d" romacs-steam--id))
             (message "Asked Steam to play %s" (plist-get romacs-steam--game :name)))
@@ -174,14 +174,15 @@
 
 (defun romacs-steam--check (play)
   (let* ((owner (current-buffer))
-         (job (isolate-spawn romacs-steam--reader (romacs-steam--source) romacs-steam--id
+         (source (romacs-steam--source))
+         (job (isolate-spawn romacs-steam--reader source romacs-steam--id
                              :directory (expand-file-name "~/"))))
     (setq romacs-steam--request job)
     (isolate-on-done
      job (lambda (done)
            (when (and (buffer-live-p owner)
                       (eq done (buffer-local-value 'romacs-steam--request owner)))
-             (with-current-buffer owner (romacs-steam--done done play)))))))
+             (with-current-buffer owner (romacs-steam--done done play (plist-get source :root))))))))
 
 (defun romacs-steam-refresh ()
   "Read the current installation and artwork again."

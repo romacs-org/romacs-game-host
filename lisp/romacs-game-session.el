@@ -115,7 +115,7 @@ STATUS, FAILURE and LOG, the host's latest stderr, say why."
                          romacs-game-play-program)))
           ((file-executable-p built) built)
           ((executable-find "romacs-game-play"))
-          (t (user-error "romacs-game-play not found: run `cargo build --release' \
+          (t (user-error "romacs-game-play not found: run `cargo build --release --features play' \
 or set `romacs-game-play-program'")))))
 
 (defun romacs-game-session--live-p ()
@@ -189,9 +189,8 @@ They share one surface, which must fit each."
 
 (defun romacs-game-session--content ()
   "The current buffer's text: the game's surface, or a notice without one."
-  (if romacs-game--surface
-      (propertize " " 'face '(:background "#000000")
-                  'display (list 'surface :id romacs-game--surface
+  (if (and romacs-game--surface (eq romacs-game-session--status 'running))
+      (propertize " " 'display (list 'surface :id romacs-game--surface
                                  :width (nth 0 romacs-game-session--size)
                                  :height (nth 1 romacs-game-session--size)
                                  :fit 'contain))
@@ -223,16 +222,25 @@ They share one surface, which must fit each."
                                                       romacs-game-session--producer)
                                  (error "No display to show the game on"))
         romacs-game-session--size (or (romacs-game-session--shown-size (current-buffer))
-                                      (list width height))
-        romacs-game-session--status 'running)
+                                      (list width height)))
   (romacs-game-session--draw))
+
+(defun romacs-game-session--detach (stream &optional delay)
+  "Detach STREAM even after its buffer dies, backing off on a busy display."
+  (condition-case err
+      (romacs-surface-detach-stream stream)
+    (error
+     (if (>= (or delay 0) 2)
+         (message "Cannot detach game stream %s: %s" stream (error-message-string err))
+       (let ((next (if delay (* 2 delay) 0.05)))
+         (run-at-time next nil #'romacs-game-session--detach stream next))))))
 
 (defun romacs-game-session--disconnect ()
   "Free the current buffer's surface and stream."
   (let ((surface romacs-game--surface) (stream romacs-game-session--stream))
     (setq romacs-game--surface nil romacs-game-session--stream nil)
     (when surface (ignore-errors (romacs-surface-destroy surface)))
-    (when stream (ignore-errors (romacs-surface-detach-stream stream)))))
+    (when stream (romacs-game-session--detach stream))))
 
 ;;;; Ending
 
@@ -278,13 +286,17 @@ The host may outlive the buffer to clean up; it no longer reports here."
   "Act on MESSAGE, an alist from the current buffer's host."
   (pcase (alist-get 'type message)
     ("ready"
-     (when (eq romacs-game-session--status 'starting)
+     (when (and (eq romacs-game-session--status 'starting) (null romacs-game-session--stream))
        (condition-case err
            (romacs-game-session--connect (alist-get 'socket message)
                                          (alist-get 'width message)
                                          (alist-get 'height message))
          (error (romacs-game-session--finish
                  (concat "cannot show the picture: " (error-message-string err)))))))
+    ("playing"
+     (when (and romacs-game--surface (eq romacs-game-session--status 'starting))
+       (setq romacs-game-session--status 'running)
+       (romacs-game-session--draw)))
     ("error"
      (setq romacs-game-session--failure
            (or romacs-game-session--failure (format "%s" (alist-get 'message message))))
@@ -342,11 +354,15 @@ A host that exits closes its stream first, which is no failure."
   (romacs-key-hints-after
    (romacs-game-session--title romacs-game-session--name romacs-game-session--status
                                romacs-game-session--failure)
-   '((romacs-game-quit . "quit") (romacs-game-toggle-fullscreen . "fullscreen"))
+   (append (when (eq romacs-game-session--status 'running)
+             '((romacs-game-input-set-key . "bind key")
+               (romacs-game-toggle-fullscreen . "fullscreen")))
+           '((romacs-game-quit . "quit")))
    'shadow))
 
 (defvar romacs-game-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c k") #'romacs-game-input-set-key)
     (define-key map (kbd "C-c C-q") #'romacs-game-quit)
     (define-key map (kbd "C-c C-f") #'romacs-game-toggle-fullscreen)
     (set-keymap-parent map (romacs-game-input-map))
@@ -388,9 +404,11 @@ Killing the buffer or changing its mode quits the game.
   "A buffer for a new game NAME, reusing one whose game has ended."
   (let* ((title (format "*Game: %s*" name))
          (old (get-buffer title)))
-    (if (and old (with-current-buffer old (romacs-game-session--live-p)))
-        (generate-new-buffer title)
-      (get-buffer-create title))))
+    (if (and old (with-current-buffer old
+                   (and (eq major-mode 'romacs-game-mode)
+                        (eq romacs-game-session--status 'ended))))
+        old
+      (generate-new-buffer title))))
 
 (defun romacs-game-session--launch (name profile args program)
   "Run game NAME in the current buffer with PROFILE, ARGS and host PROGRAM."
