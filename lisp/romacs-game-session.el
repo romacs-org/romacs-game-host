@@ -358,7 +358,7 @@ A host that exits closes its stream first, which is no failure."
              '((romacs-game-input-set-key . "bind key")
                (romacs-game-toggle-fullscreen . "fullscreen")))
            '((romacs-game-quit . "quit")))
-   'shadow))
+   'default))
 
 (defvar romacs-game-mode-map
   (let ((map (make-sparse-keymap)))
