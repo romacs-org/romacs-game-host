@@ -9,54 +9,118 @@
 
 (defcustom romacs-game-key-profiles
   '((hoi4 ("C-f" . right) ("C-b" . left) ("C-n" . down) ("C-p" . up))
-    (doom ("C-f" . right) ("C-b" . left) ("C-n" . down) ("C-p" . up)))
-  "Control chords and directional keys by game.
-Each game has an alist mapping C-letter strings to arrow symbols.
-The game adapter determines when the profile takes effect."
+    (doom ("C-f" . right) ("C-b" . left) ("C-n" . down) ("C-p" . up))
+    (sekiro ("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
+            ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3)))
+  "Alist of game names and their bindings.
+Each source is a plain key or a C-letter string except C-c, C-g and C-x.
+Targets are keyboard strings (letters, digits, SPC, RET, ESC, named
+keys or physical codes), arrow symbols or mouse-1 through mouse-5.
+Use `romacs-game-set-keys' to update running game buffers as well."
   :type '(alist :key-type symbol
-                :value-type (alist :key-type string :value-type (choice (const left)
-                                                                       (const right)
-                                                                       (const up)
-                                                                       (const down)))))
+                :value-type (alist :key-type string :value-type (choice string symbol))))
 
-(defun romacs-game--validate (bindings)
-  (let ((case-fold-search nil) (seen (make-hash-table :test #'equal)))
-    (unless (and bindings (proper-list-p bindings))
-      (user-error "A game needs a list of key bindings"))
+(defvar-local romacs-game--profile nil
+  "Active (NAME . PHYSICAL-RULES) for this game buffer, or nil.")
+
+(defconst romacs-game--reserved '("KeyC" "KeyG" "KeyX"))
+(defconst romacs-game--command-modifiers
+  '("ControlLeft" "ControlRight" "AltLeft" "AltRight"
+    "MetaLeft" "MetaRight" "SuperLeft" "SuperRight"))
+
+(defconst romacs-game--keys
+  (append
+   '(("up" . "ArrowUp") ("down" . "ArrowDown") ("left" . "ArrowLeft")
+     ("right" . "ArrowRight") ("SPC" . "Space") ("RET" . "Enter")
+     ("ESC" . "Escape") ("TAB" . "Tab") ("DEL" . "Backspace")
+     ("mouse-1" . 1) ("mouse-2" . 2) ("mouse-3" . 3) ("mouse-4" . 4) ("mouse-5" . 5))
+   (mapcar (lambda (c) (cons (char-to-string c) (format "Key%c" (upcase c))))
+           (number-sequence ?a ?z))
+   (mapcar (lambda (n) (cons (number-to-string n) (format "Digit%d" n)))
+           (number-sequence 0 9))
+   (mapcar (lambda (code) (cons code code))
+           '("Home" "End" "PageUp" "PageDown" "Insert" "Delete" "Pause"
+             "F1" "F2" "F3" "F4" "F5" "F6" "F7" "F8" "F9" "F10" "F11" "F12"
+             "ShiftLeft" "ShiftRight" "ControlLeft" "ControlRight"
+             "AltLeft" "AltRight" "SuperLeft" "SuperRight"))
+   '(("-" . "Minus") ("=" . "Equal") ("[" . "BracketLeft") ("]" . "BracketRight")
+     (";" . "Semicolon") ("'" . "Quote") ("`" . "Backquote") ("\\" . "Backslash")
+     ("," . "Comma") ("." . "Period") ("/" . "Slash")))
+  "Picker labels and host targets, physical codes or button numbers.")
+
+(defun romacs-game--key (name)
+  "Resolve a picker label, physical code or legacy symbol to a host target."
+  (let ((label (cond ((stringp name) name)
+                     ((memq name '(left right up down mouse-1 mouse-2 mouse-3 mouse-4 mouse-5))
+                      (symbol-name name))
+                     (t (user-error "Invalid game key %S" name)))))
+    (or (cdr (assoc-string label romacs-game--keys t))
+        (cdr (rassoc label romacs-game--keys))
+        (cdr (assoc-string label '(("return" . "Enter") ("enter" . "Enter")
+                                   ("escape" . "Escape") ("backspace" . "Backspace")
+                                   ("space" . "Space") (" " . "Space")) t))
+        (user-error "Unknown game key %S" name))))
+
+(defun romacs-game--source (key)
+  (unless (stringp key) (user-error "Expected a game key string, got %S" key))
+  (let ((case-fold-search nil))
+    (if (string-match-p "\\`C-[a-z]\\'" key)
+        (let ((code (romacs-game--key (substring key 2))))
+          (when (member code romacs-game--reserved)
+            (user-error "Romacs reserves C-c, C-g and C-x"))
+          (list 'control code))
+      (let ((code (romacs-game--key key)))
+        (when (or (integerp code) (member code romacs-game--command-modifiers))
+          (user-error "Expected a plain key or C-letter, got %s" key))
+        code))))
+
+(defun romacs-game--compile (bindings)
+  (unless (and bindings (proper-list-p bindings))
+    (user-error "A game needs a list of key bindings"))
+  (let ((seen (make-hash-table :test #'equal)) rules)
     (dolist (entry bindings)
-      (unless (and (consp entry) (stringp (car entry))
-                   (string-match-p "\\`C-[a-z]\\'" (car entry))
-                   (memq (cdr entry) '(right left down up)))
-        (user-error "Expected a Control chord and an arrow, got %S" entry))
-      (when (gethash (car entry) seen)
-        (user-error "Duplicate game key %s" (car entry)))
-      (puthash (car entry) t seen))
-    bindings))
+      (unless (consp entry) (user-error "Expected a key binding, got %S" entry))
+      (let ((source (romacs-game--source (car entry))))
+        (when (gethash source seen) (user-error "Duplicate game key %s" (car entry)))
+        (puthash source t seen)
+        (push (cons source (romacs-game--key (cdr entry))) rules)))
+    (append '(("ControlLeft") ("ControlRight")) (nreverse rules))))
+
+(defun romacs-game--bindings (game)
+  (let ((profile (assq game romacs-game-key-profiles)))
+    (unless profile (user-error "No key profile for %s" game))
+    (cdr profile)))
 
 (defun romacs-game-bindings (game)
   "Return the validated key bindings for GAME, a profile symbol."
-  (let ((profile (assq game romacs-game-key-profiles)))
-    (unless profile (user-error "No key profile for %s" game))
-    (romacs-game--validate (cdr profile))))
+  (let ((bindings (romacs-game--bindings game)))
+    (romacs-game--compile bindings)
+    bindings))
+
+(defun romacs-game--copy-binding (entry)
+  (cons (copy-sequence (car entry))
+        (if (stringp (cdr entry)) (copy-sequence (cdr entry)) (cdr entry))))
 
 (defun romacs-game-set-keys (game bindings)
-  "Set GAME's BINDINGS for subsequent uses in this session.
-For persistent changes put this call in your init or customize
-`romacs-game-key-profiles'.  No running application is changed."
+  "Replace GAME's BINDINGS for new starts and buffers following GAME.
+Held inputs keep their original targets.  Buffer-local edits take
+precedence until the profile is reapplied.  For persistent changes
+put this call in your init or customize `romacs-game-key-profiles'."
   (unless (and game (symbolp game)) (user-error "Expected a game symbol"))
-  (let ((new (cons game (copy-tree (romacs-game--validate bindings)))))
+  (let ((profile (cons game (romacs-game--compile bindings))))
     (setq romacs-game-key-profiles
-          (cons new (assq-delete-all game (copy-sequence romacs-game-key-profiles))))))
+          (cons (cons game (mapcar #'romacs-game--copy-binding bindings))
+                (seq-remove (lambda (entry) (eq (car entry) game)) romacs-game-key-profiles)))
+    (dolist (buffer (buffer-list))
+      (when (eq game (car (buffer-local-value 'romacs-game--profile buffer)))
+        (with-current-buffer buffer (setq romacs-game--profile profile))))
+    romacs-game-key-profiles))
 
 (defun romacs-game-key-remaps (game)
   "Translate GAME to physical remaps for Romacs surface clients.
-Reserve both Control keys for chords, so Control itself never fires
-a separate action.  The client owns held keys, their release and reset."
-  (append '(("ControlLeft") ("ControlRight"))
-          (mapcar (lambda (entry)
-                    (cons (list 'control (concat "Key" (upcase (substring (car entry) 2))))
-                          (concat "Arrow" (capitalize (symbol-name (cdr entry))))))
-                  (romacs-game-bindings game))))
+Reserve both Control keys for chords.  Targets are physical code
+strings or button numbers.  Clients own held inputs and reset."
+  (romacs-game--compile (romacs-game--bindings game)))
 
 (defvar romacs-doom-key-remaps)
 
@@ -73,9 +137,8 @@ This reserves Control for chords.  Use F or the mouse to fire."
   (interactive)
   (unless (derived-mode-p 'romacs-doom-mode) (user-error "Select a Doom buffer"))
   (let ((rules (romacs-game-key-remaps 'doom)))
-    (when (seq-some (lambda (r) (member (car r) '((control "KeyC") (control "KeyG")
-                                                  (control "KeyX")))) rules)
-      (user-error "Doom reserves C-c, C-g and C-x for Romacs"))
+    (unless (seq-every-p #'romacs-game--doom-owned-p rules)
+      (user-error "Doom needs Control chords mapped to arrows"))
     (setq-local romacs-doom-key-remaps
                 (append rules (seq-remove #'romacs-game--doom-owned-p romacs-doom-key-remaps)))))
 

@@ -2,6 +2,7 @@
 
 (require 'ert)
 (require 'romacs-game)
+(require 'romacs-game-hoi4)
 
 (defvar romacs-doom-key-remaps)
 
@@ -39,8 +40,42 @@
       (romacs-game-apply-doom-keys)
       (should (equal romacs-doom-key-remaps
                      '(("ControlLeft") ("ControlRight") ((control "KeyH") . "ArrowLeft"))))
-      (romacs-game-set-keys 'doom '(("C-g" . left)))
-      (should-error (romacs-game-apply-doom-keys) :type 'user-error))))
+      (let ((before (copy-tree romacs-doom-key-remaps)))
+        (dolist (bindings '((("h" . left)) (("C-f" . "w")) (("C-f" . mouse-1))))
+          (romacs-game-set-keys 'doom bindings)
+          (should-error (romacs-game-apply-doom-keys) :type 'user-error)
+          (should (equal romacs-doom-key-remaps before)))))))
+
+(ert-deftest romacs-game-profile-physical-rules ()
+  (let ((romacs-game-key-profiles nil))
+    (romacs-game-set-keys 'example
+      '(("w" . "7") ("2" . "RET") ("SPC" . "f12") ("ArrowLeft" . "KeyD")
+        ("C-d" . "mouse-5") ("C-b" . left) ("F1" . "ESC") ("a" . "ShiftLeft")))
+    (should (equal (romacs-game-key-remaps 'example)
+                   '(("ControlLeft") ("ControlRight")
+                     ("KeyW" . "Digit7") ("Digit2" . "Enter") ("Space" . "F12")
+                     ("ArrowLeft" . "KeyD") ((control "KeyD") . 5)
+                     ((control "KeyB") . "ArrowLeft") ("F1" . "Escape")
+                     ("KeyA" . "ShiftLeft"))))))
+
+(ert-deftest romacs-game-rejects-invalid-profiles-before-replacement ()
+  (let ((romacs-game-key-profiles nil))
+    (romacs-game-set-keys 'sample '(("w" . down)))
+    (dolist (bad '((("w" . "a") ("KeyW" . "b")) (("SPC" . up) ("Space" . down))
+                   (("C-c" . right)) (("C-g" . "g")) (("C-x" . "x"))
+                   (("ControlLeft" . "x")) (("mouse-1" . up)) (("a" . "KeyAA"))
+                   (("a" . mouse-6)) (("a" . "mouse-0")) (("a" . 1))
+                   (("a" . "C-b")) (("a" . "F13")) (("a" . nil)) (("a" "w"))))
+      (should-error (romacs-game-set-keys 'sample bad) :type 'user-error)
+      (should (equal (romacs-game-bindings 'sample) '(("w" . down)))))))
+
+(ert-deftest romacs-game-native-hoi4-still-needs-four-control-arrows ()
+  (let ((romacs-game-key-profiles nil))
+    (dolist (binding '(("f" . right) ("C-f" . mouse-1) ("C-f" . "d")))
+      (romacs-game-set-keys 'hoi4
+        (cons binding '(("C-b" . left) ("C-p" . up) ("C-n" . down))))
+      (should-error (romacs-game-hoi4--chords (romacs-game-bindings 'hoi4))
+                    :type 'user-error))))
 
 (provide 'romacs-game-tests)
 ;;; romacs-game-tests.el ends here

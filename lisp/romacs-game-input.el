@@ -14,10 +14,10 @@
 (defvar-local romacs-game-input--capture nil
   "Capture request record acknowledged by the display, or nil.")
 
-(defvar-local romacs-game-input--remaps nil
-  "Physical rules from `romacs-game-key-remaps' for this buffer.")
+(defvar-local romacs-game-input--edits nil
+  "Buffer overrides by physical source.  A nil target disables a remap.")
 (defvar-local romacs-game-input--held nil
-  "Alist of physical keys and the targets chosen at press time.")
+  "Physical keys and buttons paired with their targets at press time.")
 (defvar-local romacs-game-input--prefix nil
   "Non-nil while Romacs reads the rest of a command sequence.")
 (defvar-local romacs-game-input--edge nil
@@ -25,15 +25,9 @@
 (defvar-local romacs-game-input--watch nil
   "Window change function watching this buffer until the next reset.")
 
-(defconst romacs-game-input--reserved '("KeyC" "KeyG" "KeyX"))
-
-(defun romacs-game-input--rules (profile)
-  (when profile
-    (let ((rules (romacs-game-key-remaps profile)))
-      (dolist (code romacs-game-input--reserved)
-        (when (assoc (list 'control code) rules)
-          (user-error "Romacs reserves C-c, C-g and C-x")))
-      rules)))
+(defun romacs-game-input--use-profile (profile)
+  (setq romacs-game--profile (and profile (cons profile (romacs-game-key-remaps profile)))
+        romacs-game-input--edits nil))
 
 (defun romacs-game-input--check-buffer ()
   (unless (eq romacs-key-edge-function #'romacs-game-input--key)
@@ -41,59 +35,65 @@
 
 (defun romacs-game-input-apply-profile (profile)
   "Use PROFILE in the current game buffer, or nil to clear remaps.
-Held keys keep their targets until released.  Reapply after editing
-`romacs-game-key-profiles'."
+Discard local overrides.  Held inputs keep their targets until release.
+Reapply after directly editing `romacs-game-key-profiles'."
   (interactive
    (let ((profiles (mapcar (lambda (entry) (symbol-name (car entry)))
                            romacs-game-key-profiles)))
      (let ((choice (completing-read "Game profile: " (cons "Clear remaps" profiles) nil t)))
        (list (unless (equal choice "Clear remaps") (intern choice))))))
   (romacs-game-input--check-buffer)
-  (setq romacs-game-input--remaps (romacs-game-input--rules profile)))
+  (romacs-game-input--use-profile profile))
 
-(defun romacs-game-input--rule (chord direction)
-  "Validate CHORD even when unbinding and return its physical rule."
-  (let ((romacs-game-key-profiles `((local (,chord . ,(or direction 'up))))))
-    (seq-find (lambda (entry) (consp (car entry))) (romacs-game-input--rules 'local))))
+(defun romacs-game-input--source-label (source)
+  (if (consp source)
+      (concat "C-" (car (rassoc (cadr source) romacs-game--keys)))
+    (car (rassoc source romacs-game--keys))))
 
-(defun romacs-game-input--annotate (rules direction)
-  "Show Control chords assigned to DIRECTION by RULES."
-  (let* ((arrow (concat "Arrow" (capitalize direction)))
-         (keys (seq-filter (lambda (rule) (equal (cdr rule) arrow)) rules)))
+(defun romacs-game-input--annotate (rules name)
+  (let* ((target (cdr (assoc name romacs-game--keys)))
+         (keys (and target (seq-filter (lambda (rule) (equal (cdr rule) target)) rules))))
     (when keys
-      (concat (make-string (- 9 (length direction)) ?\s)
-              (mapconcat (lambda (rule) (concat "C-" (downcase (substring (cadar rule) 3))))
+      (concat (make-string (max 1 (- 9 (length name))) ?\s)
+              (mapconcat (lambda (rule) (romacs-game-input--source-label (car rule)))
                          keys ", ")))))
 
-(defun romacs-game-input-set-key (chord direction)
-  "Bind CHORD, a string like \"C-f\", to DIRECTION in this game buffer.
-DIRECTION is left, right, up, down or nil to unbind.  Changes affect
-new presses only.  Use `romacs-game-set-keys' to edit a named profile."
-  (interactive
-   (let* ((key (read-string "Control chord (e.g. C-f): "))
-          (physical (car (romacs-game-input--rule key nil)))
-          (rules romacs-game-input--remaps)
-          (current (cdr (assoc physical rules)))
-          (default (if current (downcase (string-remove-prefix "Arrow" current)) "unbind"))
-          (completion-extra-properties
-           (list :display-sort-function #'identity
-                 :annotation-function (lambda (name) (romacs-game-input--annotate rules name))))
-          (choice (completing-read (format "Bind %s to: " key)
-                                   '("up" "down" "left" "right" "unbind")
-                                   nil t nil nil default)))
-     (list key (unless (equal choice "unbind") (intern choice)))))
-  (romacs-game-input--check-buffer)
-  (let* ((rule (romacs-game-input--rule chord direction))
-         (rest (seq-remove (lambda (entry) (equal (car rule) (car entry)))
-                           romacs-game-input--remaps)))
-    (setq romacs-game-input--remaps (if direction (cons rule rest) rest))))
+(defun romacs-game-input--read-binding ()
+  (let* ((key (read-string "Game key (e.g. C-f or w): "))
+         (source (romacs-game--source key))
+         (edits romacs-game-input--edits)
+         (rules (append edits (seq-remove (lambda (rule) (assoc (car rule) edits))
+                                          (cdr romacs-game--profile))))
+         (current (cdr (assoc source rules)))
+         (default (or (car (rassoc current romacs-game--keys)) "unbind"))
+         (completion-extra-properties
+          (list :display-sort-function #'identity
+                :annotation-function (lambda (name) (romacs-game-input--annotate rules name))))
+         (choice (completing-read (format "Bind %s to: " key)
+                                  (cons "unbind" (mapcar #'car romacs-game--keys))
+                                  nil t nil nil default)))
+    (list key (unless (equal choice "unbind") choice))))
 
-(defun romacs-game-input--target (code modifiers rules)
-  (cond
-   ((member code '("ControlLeft" "ControlRight" "AltLeft" "AltRight"
-                   "MetaLeft" "MetaRight" "SuperLeft" "SuperRight")) nil)
-   ((equal modifiers '(control)) (cdr (assoc (list 'control code) rules)))
-   ((or (null modifiers) (equal modifiers '(shift))) code)))
+(defun romacs-game-input-set-key (key target)
+  "Bind KEY to TARGET in this game buffer for new presses only.
+Use a plain key or Control chord and a keyboard key, mouse-1 through
+mouse-5 or nil to unbind.  Reapply the profile to undo local edits."
+  (interactive (romacs-game-input--read-binding))
+  (romacs-game-input--check-buffer)
+  (let ((source (romacs-game--source key))
+        (output (and target (romacs-game--key target))))
+    (setq romacs-game-input--edits
+          (cons (cons source output)
+                (seq-remove (lambda (rule) (equal source (car rule)))
+                            romacs-game-input--edits)))))
+
+(defun romacs-game-input--target (code modifiers edits rules)
+  (unless (member code romacs-game--command-modifiers)
+    (let ((source (cond ((equal modifiers '(control)) (list 'control code))
+                        ((or (null modifiers) (equal modifiers '(shift))) code))))
+      (when source
+        (or (cdr (or (assoc source edits) (assoc source rules)))
+            (and (stringp source) source))))))
 
 (defun romacs-game-input--step (held code pressed target)
   "Return (NEW-HELD . EDGE) for CODE, with EDGE nil for a shared target."
@@ -138,18 +138,26 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
                 (with-current-buffer game (romacs-game-input--release)))))
       (add-hook 'window-state-change-functions romacs-game-input--watch))))
 
+(defun romacs-game-input--switch (source pressed target)
+  (let* ((step (romacs-game-input--step romacs-game-input--held source pressed target))
+         (edge (cdr step)))
+    (setq romacs-game-input--held (car step))
+    (when edge
+      (when pressed (romacs-game-input--watch-selection))
+      (romacs-game--send
+       (append (if (integerp edge)
+                   `((type . "button") (button . ,edge))
+                 `((type . "key") (code . ,edge)))
+               `((pressed . ,(if pressed t :false))))))))
+
 (defun romacs-game-input--key (code pressed repeat modifiers)
   (cond
    ((eq code 'reset) (romacs-game-input--release))
    ((and (not repeat) (or (not pressed) (not romacs-game-input--prefix)))
-    (let* ((target (and pressed (romacs-game-input--target
-                                 code modifiers romacs-game-input--remaps)))
-           (step (romacs-game-input--step romacs-game-input--held code pressed target)))
-      (setq romacs-game-input--held (car step))
-      (when (cdr step)
-        (when pressed (romacs-game-input--watch-selection))
-        (romacs-game--send `((type . "key") (code . ,(cdr step))
-                             (pressed . ,(if pressed t :false)))))))))
+    (romacs-game-input--switch
+     code pressed (and pressed (romacs-game-input--target
+                                code modifiers romacs-game-input--edits
+                                (cdr romacs-game--profile)))))))
 
 (defun romacs-game-input-toggle-mouse ()
   "Toggle relative mouse input for this game.  C-g also releases the mouse."
@@ -195,9 +203,7 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
          (romacs-game--send `((type . "relative") (dx . ,(car data)) (dy . ,(cdr data))))))
       ('leave (romacs-game-input--leave))
       ((or 'down 'up)
-       (when (eq kind 'down) (romacs-game-input--watch-selection))
-       (romacs-game--send `((type . "button") (button . ,data)
-                            (pressed . ,(if (eq kind 'down) t :false)))))
+       (romacs-game-input--switch data (eq kind 'down) data))
       ('wheel (romacs-game--send `((type . "wheel") (dx . ,(car data)) (dy . ,(cdr data)))))
       ('reset
        (unless (and (romacs-game-input--mouse-owner)
@@ -215,7 +221,7 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
       (define-key map (vector key) #'ignore)
       (define-key map (vector (event-convert-list (list 'shift key))) #'ignore))
     (dolist (key (number-sequence ?a ?z))
-      (unless (member (format "Key%c" (upcase key)) romacs-game-input--reserved)
+      (unless (member (format "Key%c" (upcase key)) romacs-game--reserved)
         (define-key map (vector (event-convert-list (list 'control key))) #'ignore)))
     (define-key map [127] #'ignore)
     (dolist (mods '(() (shift) (control) (control shift)))
@@ -234,7 +240,7 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
 
 (defun romacs-game-input-enable (profile)
   "Start forwarding input in this game buffer using PROFILE or nil."
-  (setq romacs-game-input--remaps (romacs-game-input--rules profile))
+  (romacs-game-input--use-profile profile)
   (setq-local romacs-key-edge-function #'romacs-game-input--key
               romacs-surface-pointer-function #'romacs-game-input--pointer)
   ;; Edges precede ordinary events.  C-c C-f must never press ArrowRight.
@@ -247,7 +253,7 @@ new presses only.  Use `romacs-game-set-keys' to edit a named profile."
     (remove-hook 'romacs--sequence-start-functions #'romacs-game-input--sequence-start t)
     (remove-hook 'romacs--sequence-end-functions #'romacs-game-input--sequence-end t)
     (setq romacs-key-edge-function nil romacs-surface-pointer-function nil
-          romacs-game-input--remaps nil)
+          romacs-game--profile nil romacs-game-input--edits nil)
     (romacs-game-input--release)))
 
 (provide 'romacs-game-input)
