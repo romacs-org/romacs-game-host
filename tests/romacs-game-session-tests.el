@@ -130,7 +130,8 @@ echo eof >>\"$dir/input\"\n")
 
 (ert-deftest romacs-game-session-plays-and-quits ()
   (romacs-game-session-tests--with-host romacs-game-session-tests--good
-    (let* ((buffer (romacs-game-start "HOI4" 'hoi4 '("--appid" "394360")))
+    (let* ((romacs-game-resolution '(1280 . 720))
+           (buffer (romacs-game-start "HOI4" 'hoi4 '("--appid" "394360")))
            (process (romacs-game-session-tests--process buffer)))
       (should (eq buffer (window-buffer (selected-window))))
       (should (equal romacs-game-session-tests--log '((enable hoi4 romacs-game-mode nil))))
@@ -328,6 +329,26 @@ echo eof >>\"$dir/input\"\n")
     (should (eq (key-binding (kbd "C-c C-q")) #'romacs-game-quit))
     (should (eq (key-binding (kbd "C-c C-f")) #'romacs-game-toggle-fullscreen))
     (should (eq (key-binding [down-mouse-1]) #'romacs-surface-view-select-window))))
+
+(ert-deftest romacs-game-session-monitor-launch ()
+  (romacs-game-session-tests--with-host romacs-game-session-tests--good
+    (cl-letf (((symbol-function 'frame-monitor-attribute)
+               (lambda (attribute &rest _)
+                 (when (eq attribute 'geometry) '(4000 0 2560 1440)))))
+      (let ((buffer (romacs-game-start "Split" nil '("--" "demo"))))
+        (romacs-game-session-tests--wait-status buffer 'running)
+        (should (equal (romacs-game-session-tests--lines "argv")
+                       '("--width" "2560" "--height" "1440" "--" "demo")))))))
+
+(ert-deftest romacs-game-session-monitor-limits ()
+  (let ((romacs-game-resolution nil))
+    (dolist (case '(((0 0 1920 1080) 1920 . 1080)
+                    ((-500 0 5120 2160) 3840 . 1620)
+                    ((0 0 2880 5120) 1215 . 2160)
+                    ((0 0 0 0) 1280 . 720)
+                    (nil 1280 . 720)))
+      (cl-letf (((symbol-function 'frame-monitor-attribute) (lambda (&rest _) (car case))))
+        (should (equal (romacs-game-session--resolution) (cdr case)))))))
 
 (ert-deftest romacs-game-session-game-wrapper ()
   (with-temp-buffer

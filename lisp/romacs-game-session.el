@@ -43,10 +43,13 @@ nil looks in this checkout's target/release, then on `exec-path'."
 (defvar-local romacs-game-launch-wrapper nil
   "Optional program and arguments to prepend to the game inside its host.")
 
-(defcustom romacs-game-resolution '(1280 . 720)
-  "Width and height in pixels of the screen a new game gets.
-Romacs scales the picture to the window."
-  :type '(cons natnum natnum)
+(defcustom romacs-game-resolution nil
+  "Screen size for new games, as (WIDTH . HEIGHT) in pixels.
+With nil, use the launch monitor's resolution up to 3840×2160,
+falling back to 1280×720 if monitor geometry is unavailable.
+Romacs scales the picture to fit the window."
+  :type '(choice (const :tag "Use monitor resolution" nil)
+                 (cons natnum natnum))
   :group 'romacs-game)
 
 (defconst romacs-game-session--producer 1
@@ -78,6 +81,20 @@ Romacs scales the picture to the window."
   (unless (and (proper-list-p args) (seq-every-p #'stringp args)
                (member (car args) '("--appid" "--root" "--")))
     (user-error "Expected --appid, --root or -- arguments, got %S" args)))
+
+(defun romacs-game-session--resolution ()
+  "Choose the game screen size independently of the current window split."
+  (or romacs-game-resolution
+      (let* ((geometry (frame-monitor-attribute 'geometry))
+             (width (nth 2 geometry))
+             (height (nth 3 geometry)))
+        (when (and (natnump width) (>= width 320)
+                   (natnump height) (>= height 200))
+          ;; Fit within the play host's bounds without stretching the image.
+          (let ((w (min width 3840 (/ (* width 2160) height)))
+                (h (min height 2160 (/ (* height 3840) width))))
+            (when (and (>= w 320) (>= h 200)) (cons w h)))))
+      '(1280 . 720)))
 
 (defun romacs-game-session--command (program resolution args)
   "The command running PROGRAM at RESOLUTION, (WIDTH . HEIGHT), with ARGS.
@@ -461,7 +478,7 @@ Killing the buffer or changing its mode quits the game.
         (romacs-game-input-enable profile)
         (run-hooks 'romacs-game-before-launch-hook)
         (romacs-game-session--spawn
-         (romacs-game-session--command program romacs-game-resolution args)))
+         (romacs-game-session--command program (romacs-game-session--resolution) args)))
     (error (romacs-game-session--finish (error-message-string err))
            (signal (car err) (cdr err)))))
 

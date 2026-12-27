@@ -103,10 +103,15 @@ including its Documents folder, lives under
 and settings. Programs still have your user permissions. Only run trusted
 programs. Steam Cloud, DLC, overlay, multiplayer and audio are unverified.
 
-The picture scales to fit the window. Set `romacs-game-resolution` before
-launch to change the default 1280×720. Local X11 programs must keep the
-private display at its launch resolution. Use the normal pointer, clicks
-and wheel. Romacs keeps Control, Alt and Meta for commands and remapping,
+Games start at the launch monitor's resolution, even in a split. Romacs
+fits that resolution within 3840×2160 and uses 1280×720 if it cannot
+identify the monitor. Resizing a window only scales the picture. For a
+fixed size, evaluate `(setq romacs-game-resolution '(1920 . 1080))` before
+launch. Local X11 programs must keep the private display at its launch
+resolution.
+
+Use the normal pointer, clicks and wheel. Romacs keeps Control, Alt and
+Meta for commands and remapping,
 so game shortcuts such as Ctrl-click are unavailable. `C-c`, `C-x` and
 `C-g` stay reserved. Numeric keypad keys are unsupported. Capture is opt-in.
 After losing focus, use `C-c C-m` to capture again.
