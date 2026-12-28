@@ -182,6 +182,8 @@ one binding, copy the existing profile and edit that copy.
   reach the game. Targets include letters, digits, `"SPC"`, `"RET"`, `"ESC"`,
   physical codes such as `"KeyW"`, arrow symbols and `mouse-1` through `mouse-5`.
   Use `look-left`, `look-right`, `look-up` and `look-down` to move the camera.
+  A list presses its targets together, as in `("C-j" . (mouse-3 mouse-1))`
+  for a Sekiro combat art.
   Profiles with camera bindings allow Control chords while holding Shift.
   Add a profile to `romacs-game-mouse-look-profiles` for click-to-capture.
   The separate Doom adapter and native HOI4 exporter require Control-to-arrow

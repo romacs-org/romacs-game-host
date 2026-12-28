@@ -22,9 +22,12 @@
 Each source is a plain key or a C-letter string except C-c, C-g and C-x.
 Targets are keyboard strings (letters, digits, SPC, RET, ESC, named
 keys or physical codes), arrows, mouse-1 through mouse-5 or look directions.
+A list of two or more targets presses them together, in order.
 Use `romacs-game-set-keys' to update running game buffers as well."
   :type '(alist :key-type symbol
-                :value-type (alist :key-type string :value-type (choice string symbol))))
+                :value-type (alist :key-type string
+                                   :value-type (choice string symbol
+                                                       (repeat (choice string symbol))))))
 
 (defconst romacs-game--reserved '("KeyC" "KeyG" "KeyX"))
 (defconst romacs-game--command-modifiers
@@ -67,6 +70,12 @@ Use `romacs-game-set-keys' to update running game buffers as well."
                                    ("space" . "Space") (" " . "Space")) t))
         (user-error "Unknown game key %S" name))))
 
+(defun romacs-game--target (target)
+  "Resolve TARGET, a key name or a list of two or more to press together."
+  (if (and (proper-list-p target) (cdr target))
+      (seq-uniq (mapcar #'romacs-game--key target))
+    (romacs-game--key target)))
+
 (defun romacs-game--source (key)
   (unless (stringp key) (user-error "Expected a game key string, got %S" key))
   (let ((case-fold-search nil))
@@ -89,7 +98,7 @@ Use `romacs-game-set-keys' to update running game buffers as well."
       (let ((source (romacs-game--source (car entry))))
         (when (gethash source seen) (user-error "Duplicate game key %s" (car entry)))
         (puthash source t seen)
-        (push (cons source (romacs-game--key (cdr entry))) rules)))
+        (push (cons source (romacs-game--target (cdr entry))) rules)))
     (append '(("ControlLeft") ("ControlRight")) (nreverse rules))))
 
 (defun romacs-game--bindings (game)
@@ -105,7 +114,7 @@ Use `romacs-game-set-keys' to update running game buffers as well."
 
 (defun romacs-game--copy-binding (entry)
   (cons (copy-sequence (car entry))
-        (if (stringp (cdr entry)) (copy-sequence (cdr entry)) (cdr entry))))
+        (if (symbolp (cdr entry)) (cdr entry) (copy-tree (cdr entry)))))
 
 (defun romacs-game-set-keys (game bindings)
   "Replace GAME's BINDINGS for new starts and buffers following GAME.
@@ -121,7 +130,8 @@ put this call in your init or customize `romacs-game-key-profiles'."
 (defun romacs-game-key-remaps (game)
   "Translate GAME to physical remaps for Romacs surface clients.
 Reserve both Control keys for chords.  Targets are physical code
-strings, button numbers or camera symbols.  Clients own held inputs and reset."
+strings, button numbers, camera symbols or lists of these.  Clients own
+held inputs and reset."
   (romacs-game--compile (romacs-game--bindings game)))
 
 (defvar romacs-doom-key-remaps)

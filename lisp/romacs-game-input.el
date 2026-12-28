@@ -79,7 +79,7 @@ Reapply after directly editing `romacs-game-key-profiles'."
 
 (defun romacs-game-input--annotate (rules name)
   (let* ((target (cdr (assoc name romacs-game--keys)))
-         (keys (and target (seq-filter (lambda (rule) (equal (cdr rule) target)) rules))))
+         (keys (and target (seq-filter (lambda (rule) (member target (ensure-list (cdr rule)))) rules))))
     (when keys
       (concat (make-string (max 1 (- 9 (length name))) ?\s)
               (mapconcat (lambda (rule) (romacs-game-input--source-label (car rule)))
@@ -104,11 +104,12 @@ Reapply after directly editing `romacs-game-key-profiles'."
 (defun romacs-game-input-set-key (key target)
   "Bind KEY to TARGET in this game buffer for new presses only.
 Use a plain key or Control chord and a keyboard key, mouse-1 through
-mouse-5, a look direction or nil to unbind.  Reapply to undo edits."
+mouse-5, a look direction, a list of these to press together or nil
+to unbind.  Reapply to undo edits."
   (interactive (romacs-game-input--read-binding))
   (romacs-game-input--check-buffer)
   (let ((source (romacs-game--source key))
-        (output (and target (romacs-game--key target))))
+        (output (and target (romacs-game--target target))))
     (setq romacs-game-input--edits
           (cons (cons source output)
                 (seq-remove (lambda (rule) (equal source (car rule)))
@@ -127,15 +128,18 @@ mouse-5, a look direction or nil to unbind.  Reapply to undo edits."
         (or (cdr (or (assoc source edits) (assoc source rules)))
             (and (stringp source) source))))))
 
-(defun romacs-game-input--step (held code pressed target)
-  "Return (NEW-HELD . EDGE) for CODE, with EDGE nil for a shared target."
-  (let ((entry (assoc code held)))
+(defun romacs-game-input--step (held code pressed targets)
+  "Return (NEW-HELD . EDGES) for CODE pressing TARGETS together.
+EDGES leave out targets another key holds."
+  (let ((mine (seq-filter (lambda (entry) (equal (car entry) code)) held)))
     (cond
-     ((and pressed target (not entry))
-      (cons (cons (cons code target) held) (unless (rassoc target held) target)))
-     ((and (not pressed) entry)
-      (let ((rest (remq entry held)))
-        (cons rest (unless (rassoc (cdr entry) rest) (cdr entry)))))
+     ((and pressed targets (not mine))
+      (cons (append (mapcar (lambda (target) (cons code target)) targets) held)
+            (seq-remove (lambda (target) (rassoc target held)) targets)))
+     ((and (not pressed) mine)
+      (let ((rest (seq-remove (lambda (entry) (memq entry mine)) held)))
+        (cons rest (seq-remove (lambda (target) (rassoc target rest))
+                               (mapcar #'cdr mine)))))
      (t (cons held nil)))))
 
 (defun romacs-game-input--leave ()
@@ -212,10 +216,11 @@ mouse-5, a look direction or nil to unbind.  Reapply to undo edits."
             romacs-game-input--camera-timer timer)))))
 
 (defun romacs-game-input--switch (source pressed target)
-  (let* ((step (romacs-game-input--step romacs-game-input--held source pressed target))
-         (edge (cdr step)))
+  "Press or release SOURCE, which holds TARGET, one target or a list."
+  (let ((step (romacs-game-input--step romacs-game-input--held source pressed
+                                       (ensure-list target))))
     (setq romacs-game-input--held (car step))
-    (when edge
+    (dolist (edge (cdr step))
       (when pressed (romacs-game-input--watch-selection))
       (if (symbolp edge)
           (romacs-game-input--camera pressed)
@@ -234,13 +239,13 @@ mouse-5, a look direction or nil to unbind.  Reapply to undo edits."
   (memq (romacs-game-input-profile) romacs-game-mouse-look-profiles))
 
 (defun romacs-game-input-target (target)
-  "Validate TARGET for an external switch and return its host code."
-  (romacs-game--key target))
+  "Validate TARGET for an external switch and return its host code or codes."
+  (romacs-game--target target))
 
 (defun romacs-game-input-switch (source pressed &optional target)
   "Forward an external switch using the same holds as keys and clicks.
 SOURCE is a device-specific list, such as (pad a).  On press, TARGET
-is a key name, arrow or mouse button as in `romacs-game-set-keys'.
+is a key name, arrow, mouse button or list as in `romacs-game-set-keys'.
 Release only needs SOURCE.  Ignore late releases after a session ends."
   (unless (consp source) (user-error "Expected a device and switch"))
   (when pressed (romacs-game-input--check-buffer))

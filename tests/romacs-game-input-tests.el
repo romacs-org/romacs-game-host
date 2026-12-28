@@ -434,6 +434,24 @@
                        ((type . "reset"))
                        ((type . "button") (button . 3) (pressed . t))))))))
 
+(ert-deftest romacs-game-input-key-presses-several-buttons ()
+  "Guard and attack go down together and a shared one stays down."
+  (romacs-game-input-tests--with-game 'sekiro
+    (romacs-game-set-keys 'sekiro '(("j" . mouse-1) ("C-j" . (mouse-3 mouse-1)) ("d" . mouse-3)))
+    (cl-flet ((sent ()
+                (prog1 (mapcar (lambda (message)
+                                 (cons (alist-get 'button message) (alist-get 'pressed message)))
+                               (reverse romacs-game-input-tests--sent))
+                  (setq romacs-game-input-tests--sent nil))))
+      (romacs-game-input-tests--keys '("KeyJ" t nil (control)))
+      (should (equal (sent) '((3 . t) (1 . t))))
+      (romacs-game-input-tests--keys '("KeyJ" nil nil nil))
+      (should (equal (sent) '((3 . :false) (1 . :false))))
+      (romacs-game-input-tests--keys '("KeyD" t nil nil) '("KeyJ" t nil (control))
+                                     '("KeyJ" nil nil (control)))
+      (should (equal (sent) '((3 . t) (1 . t) (1 . :false))))
+      (should-error (romacs-game-set-keys 'sekiro '(("j" . (mouse-1 "nope"))))))))
+
 (ert-deftest romacs-game-input-other-devices-share-switches ()
   (romacs-game-input-tests--with-game 'sekiro
     (should (eq (romacs-game-input-profile) 'sekiro))
