@@ -126,6 +126,11 @@ including its Documents folder, lives under
 and settings. Programs still have your user permissions. Only run trusted
 programs. Steam Cloud, DLC, overlay, multiplayer and audio are unverified.
 
+With a systemd user manager, a Steam game runs in a scope of its own named
+`app-steam-app<appid>-<number>.scope`, as Steam does. Desktop tools that
+watch or limit games then see it apart from Romacs. Local programs run
+inside Romacs's own unit.
+
 Games start at the launch monitor's resolution, even in a split. Romacs
 fits that resolution within 3840×2160 and uses 1280×720 if it cannot
 identify the monitor. Resizing a window only scales the picture. For a

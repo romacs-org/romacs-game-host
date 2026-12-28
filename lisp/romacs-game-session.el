@@ -104,6 +104,23 @@ The size comes first: what follows -- belongs to the game."
              ,@(mapcan (lambda (arg) (list "--wrapper-arg" arg)) romacs-game-launch-wrapper)
              ,@args))
 
+(defun romacs-game-session--user-manager-p ()
+  "Whether a systemd user manager can start scopes here."
+  (when-let* ((runtime (getenv "XDG_RUNTIME_DIR")))
+    (and (executable-find "systemd-run")
+         (file-exists-p (expand-file-name "systemd/private" runtime)))))
+
+(defun romacs-game-session--scoped (command identity unique)
+  "Run COMMAND in a systemd scope of its own when IDENTITY is a Steam App ID.
+The scope has the name Steam gives its games plus UNIQUE, a number, so
+the desktop tells the game from Romacs.  systemd-run becomes the
+command: its process, stdio and exit status stay the same."
+  (if (integerp identity)
+      `("systemd-run" "--user" "--scope" "--quiet" "--collect"
+        ,(format "--unit=app-steam-app%d-%d.scope" identity unique)
+        "--" ,@command)
+    command))
+
 (defun romacs-game-session--notice (name status failure log)
   "The buffer text for game NAME while it has no picture.
 STATUS, FAILURE and LOG, the host's latest stderr, say why."
@@ -482,8 +499,13 @@ Killing the buffer or changing its mode quits the game.
       (progn
         (romacs-game-input-enable profile)
         (run-hooks 'romacs-game-before-launch-hook)
-        (romacs-game-session--spawn
-         (romacs-game-session--command program (romacs-game-session--resolution) args)))
+        (let ((command (romacs-game-session--command
+                        program (romacs-game-session--resolution) args)))
+          (romacs-game-session--spawn
+           (if (romacs-game-session--user-manager-p)
+               (romacs-game-session--scoped command romacs-game-session--identity
+                                            (floor (* 1000 (float-time))))
+             command))))
     (error (romacs-game-session--finish (error-message-string err))
            (signal (car err) (cdr err)))))
 
