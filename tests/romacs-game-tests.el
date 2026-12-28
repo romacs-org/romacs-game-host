@@ -62,7 +62,7 @@
   (let ((romacs-game-key-profiles nil))
     (romacs-game-set-keys 'sample '(("w" . down)))
     (dolist (bad '((("w" . "a") ("KeyW" . "b")) (("SPC" . up) ("Space" . down))
-                   (("C-c" . right)) (("C-g" . "g")) (("C-x" . "x"))
+                   (("C-c" . right)) (("C-[" . "a")) (("C-g" . "g")) (("C-x" . "x"))
                    (("ControlLeft" . "x")) (("mouse-1" . up)) (("a" . "KeyAA"))
                    (("a" . mouse-6)) (("a" . "mouse-0")) (("a" . 1))
                    (("a" . "C-b")) (("a" . "F13")) (("a" . nil)) (("a" "w"))))

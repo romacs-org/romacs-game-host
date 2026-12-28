@@ -452,6 +452,17 @@
       (should (equal (sent) '((3 . t) (1 . t) (1 . :false))))
       (should-error (romacs-game-set-keys 'sekiro '(("j" . (mouse-1 "nope"))))))))
 
+(ert-deftest romacs-game-input-punctuation-chord-runs-no-command ()
+  "C-; reaches the game and never the global command on it."
+  (romacs-game-input-tests--with-game 'sekiro
+    (romacs-game-set-keys 'sekiro '((";" . "ControlLeft") ("C-;" . "ControlLeft")))
+    (romacs-game-input-tests--keys '("Semicolon" t nil (control)) '("Semicolon" nil nil nil))
+    (should (equal (romacs-game-input-tests--edges) '(("ControlLeft" t) ("ControlLeft" :false)))))
+  (let ((map (romacs-game-input-map)))
+    (should (eq (lookup-key map (kbd "C-;")) #'ignore))
+    (dolist (key '("ESC" "C-c" "C-g" "C-x"))
+      (should-not (eq (lookup-key map (kbd key)) #'ignore)))))
+
 (ert-deftest romacs-game-input-other-devices-share-switches ()
   (romacs-game-input-tests--with-game 'sekiro
     (should (eq (romacs-game-input-profile) 'sekiro))

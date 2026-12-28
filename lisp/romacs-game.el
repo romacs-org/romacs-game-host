@@ -19,7 +19,8 @@
     (sekiro-menu ("C-f" . "d") ("C-b" . "a") ("C-n" . "s") ("C-p" . "w")
                  ("C-j" . "SPC") ("C-a" . mouse-1) ("C-d" . mouse-3)))
   "Alist of game names and their bindings.
-Each source is a plain key or a C-letter string except C-c, C-g and C-x.
+Each source is a plain key or C- with a letter, digit or one of ;',./-=
+except C-c, C-g and C-x.
 Targets are keyboard strings (letters, digits, SPC, RET, ESC, named
 keys or physical codes), arrows, mouse-1 through mouse-5 or look directions.
 A list of two or more targets presses them together, in order.
@@ -30,6 +31,10 @@ Use `romacs-game-set-keys' to update running game buffers as well."
                                                        (repeat (choice string symbol))))))
 
 (defconst romacs-game--reserved '("KeyC" "KeyG" "KeyX"))
+(defconst romacs-game--chords
+  (append (number-sequence ?a ?z) (number-sequence ?0 ?9) (string-to-list ";',./-=") nil)
+  "Characters a game takes with Control, less the reserved ones.
+C-[ is ESC, which starts Meta commands.")
 (defconst romacs-game--command-modifiers
   '("ControlLeft" "ControlRight" "AltLeft" "AltRight"
     "MetaLeft" "MetaRight" "SuperLeft" "SuperRight"))
@@ -79,14 +84,14 @@ Use `romacs-game-set-keys' to update running game buffers as well."
 (defun romacs-game--source (key)
   (unless (stringp key) (user-error "Expected a game key string, got %S" key))
   (let ((case-fold-search nil))
-    (if (string-match-p "\\`C-[a-z]\\'" key)
+    (if (and (string-match-p "\\`C-.\\'" key) (memq (aref key 2) romacs-game--chords))
         (let ((code (romacs-game--key (substring key 2))))
           (when (member code romacs-game--reserved)
             (user-error "Romacs reserves C-c, C-g and C-x"))
           (list 'control code))
       (let ((code (romacs-game--key key)))
         (when (or (not (stringp code)) (member code romacs-game--command-modifiers))
-          (user-error "Expected a plain key or C-letter, got %s" key))
+          (user-error "Expected a plain key or a chord such as C-f, got %s" key))
         code))))
 
 (defun romacs-game--compile (bindings)

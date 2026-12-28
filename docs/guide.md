@@ -111,7 +111,7 @@ see the game's own cursor. Press `C-g` to release it.
 | Dodge or hold to sprint | `;` or Shift | `C-o` |
 
 Use `h` for the prosthetic tool, `f` for the grapple and Space to jump.
-`C-;` stays available for Romacs. These bindings assume Sekiro's default
+These bindings assume Sekiro's default
 keyboard and mouse settings. To use the previous movement chords and
 absolute pointer, run `M-x romacs-game-input-apply-profile` and choose
 `sekiro-menu`. Choose `sekiro` to switch back.
@@ -182,8 +182,8 @@ one binding, copy the existing profile and edit that copy.
 - Put the setter call in your init for persistence. A saved custom value of
   `romacs-game-key-profiles` replaces the defaults. Add any missing profile
   with the setter before launching that game.
-- Sources are plain keyboard keys or exact `C-a` through `C-z` chords except
-  the reserved ones above. While Control is held, unmapped chords do not
+- Sources are plain keyboard keys or Control with a letter, digit or one of
+  `;',./-=`, except the reserved chords above. These run no Romacs command. While Control is held, unmapped chords do not
   reach the game. Targets include letters, digits, `"SPC"`, `"RET"`, `"ESC"`,
   physical codes such as `"KeyW"`, arrow symbols and `mouse-1` through `mouse-5`.
   Use `look-left`, `look-right`, `look-up` and `look-down` to move the camera.
